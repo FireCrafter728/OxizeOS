@@ -86,7 +86,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
 	// Call UEFI ExitBootServices
 	// For that we need the most recent UEFI Memory map key
 
-	UINTN memmapSize = 0, mapKey = 0, descriptorSize = 0;
+	UINTN memmapSize = 0, mapKey = 0, descriptorSize = 0, prevAllocSize = 0;
 	UINT32 descriptorVersion = 0;
 	EFI_MEMORY_DESCRIPTOR* memmap = nullptr;
 	EFI_STATUS status = System->BootServices->GetMemoryMap(&memmapSize, memmap, &mapKey, &descriptorSize, &descriptorVersion);
@@ -96,7 +96,33 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
 		HaltSystem();
 	}
 
-	// We do not need to allocate the new buffer, as the most recent mapKey should be returned
+	memmapSize += 2 * descriptorSize;
+	EFI_PHYSICAL_ADDRESS efiMemmapAddr = 0;
+	status = System->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderData, (memmapSize + 0xFFF) / 0x1000, &efiMemmapAddr);
+	prevAllocSize = memmapSize;
+	if(EFI_ERROR(status))
+	{
+		printf("[BOOTMGR] [ERROR]: Failed to allocate memory for the most recent UEFI memory map, error code: 0x%llX\r\n", status);
+		HaltSystem();
+	}
+
+	memmap = reinterpret_cast<EFI_MEMORY_DESCRIPTOR*>(efiMemmapAddr);
+
+	while(true) {
+		status = System->BootServices->GetMemoryMap(&memmapSize, memmap, &mapKey, &descriptorSize, &descriptorVersion);
+		if(status == EFI_SUCCESS) break;
+		if(status == EFI_BUFFER_TOO_SMALL) {
+			System->BootServices->FreePages((EFI_PHYSICAL_ADDRESS)memmap, prevAllocSize / 0x1000);
+			memmapSize += 2 * descriptorSize;
+			prevAllocSize = memmapSize;
+			status = System->BootServices->AllocatePages(AllocateAnyPages, EfiLoaderData, (prevAllocSize + 0xFFF) / 0x1000, (EFI_PHYSICAL_ADDRESS*)memmap);
+			if(EFI_ERROR(status))
+			{
+				printf("[BOOTMGR] [ERROR]: Failed to allocate memory for the most recent UEFI memory map, error code: 0x%llX\r\n", status);
+				HaltSystem();
+			}
+		}
+	}
 
 	status = System->BootServices->ExitBootServices(ImageHandle, mapKey);
 	if(EFI_ERROR(status))
@@ -104,7 +130,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* 
 		printf("[BOOTMGR] [ERROR]: Failed to exit UEFI Boot services, error code: 0x%llX, mapKey: 0x%llX\r\n", status, mapKey);
 		HaltSystem();
 	}
-	
+
 	// Copy ExecuteKernel function to the start of the kernel bootstrap stack
 	// mapped by both UEFI & our own page tables and execute it
 

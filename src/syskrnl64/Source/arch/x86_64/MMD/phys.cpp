@@ -9,6 +9,8 @@
 
 using namespace krnl;
 
+constexpr size_t QWORDS_IN_PAGE = PAGE_SIZE / sizeof(uint64_t);
+
 KRNL_STATUS PhysAlloc::Initialize(SystemTable* System)
 {
 	// Load and verify data
@@ -73,10 +75,11 @@ KRNL_STATUS PhysAlloc::Initialize(SystemTable* System)
 	return KRNL_SUCCESS;
 }
 
-std::expected<uintptr_t, KRNL_STATUS> PhysAlloc::AllocContiguousBlocks(size_t blockCount)
+std::expected<uintptr_t, KRNL_STATUS> PhysAlloc::AllocContiguousBlocks(size_t blockCount, bool unlockMutex)
 {
-	std::lock_guard lock(pallocMutex);
 	if(blockCount == 0) return 0; // return success with a nullptr
+	std::unique_lock<std::mutex> lock(pallocMutex, std::defer_lock);
+	if(!unlockMutex) lock.lock();
 
 	const uint64_t totalBlocks = static_cast<uint64_t>(bitmapPageCount) * PAGE_SIZE * 8ULL;
 	if(blockCount > totalBlocks) return std::unexpected<KRNL_STATUS>(KRNL_OUT_OF_MEMORY);
@@ -132,147 +135,175 @@ std::expected<uintptr_t, KRNL_STATUS> PhysAlloc::AllocContiguousBlocks(size_t bl
 	return std::unexpected<KRNL_STATUS>(KRNL_OUT_OF_MEMORY);
 }
 
-KRNL_STATUS PhysAlloc::AllocSparseBlocksToContiguousVirtualRange(size_t blockCount, uintptr_t virt, uint64_t pageFlags)
+KRNL_STATUS PhysAlloc::AllocSparseBlocksToContiguousVirtualRange(size_t blockCount, uintptr_t virt, PT_PageSize pageSize, uint64_t pageFlags)
 {
 	std::lock_guard lock(pallocMutex);
 	if(blockCount == 0) return KRNL_SUCCESS;
 	
-	const uint64_t totalBlocks = static_cast<uint64_t>(bitmapPageCount) * PAGE_SIZE * 8ULL;
-	if(blockCount > totalBlocks) return KRNL_OUT_OF_MEMORY;
-
-	const uint64_t searchStartBlock = lastFreeBlockOffset < totalBlocks ? lastFreeBlockOffset : 0;
-	const uint64_t searchStartQword = searchStartBlock >> 6;
-	const uint64_t searchStartBit = searchStartBlock & 63;
-	const size_t totalQwords = totalBlocks >> 6;
-
-	const uint64_t* bm = reinterpret_cast<const uint64_t*>(bitmap);
-	uint64_t* bm64 = reinterpret_cast<uint64_t*>(bitmap);
-
-	auto markAllocatedRange = [&](uintptr_t startBit, size_t count)
+	// If page size is the same as block size(4KiB pages), find the bits manually
+	if(pageSize == PAGE_SIZE_4K)
 	{
-		uint64_t bit = startBit;
-		size_t left = count;
+		const uint64_t totalBlocks = static_cast<uint64_t>(bitmapPageCount) * PAGE_SIZE * 8ULL;
+		if(blockCount > totalBlocks) return KRNL_OUT_OF_MEMORY;
 
-		while(left > 0)
+		const uint64_t searchStartBlock = lastFreeBlockOffset < totalBlocks ? lastFreeBlockOffset : 0;
+		const uint64_t searchStartQword = searchStartBlock >> 6;
+		const uint64_t searchStartBit = searchStartBlock & 63;
+		const size_t totalQwords = totalBlocks >> 6;
+
+		const uint64_t* bm = reinterpret_cast<const uint64_t*>(bitmap);
+		uint64_t* bm64 = reinterpret_cast<uint64_t*>(bitmap);
+
+		auto markAllocatedRange = [&](uintptr_t startBit, size_t count)
 		{
-			uint64_t q = bit >> 6;
-			uint64_t off = bit & 63;
-			size_t take = left < (64 - off) ? left : (64 - off);
-			uint64_t mask = take == 64 ? UINT64_MAX : ((1ULL << take) - 1ULL);
-			bm64[q] |= (mask << off);
-			bit += take;
-			left -= take;
-		}
-	};
+			uint64_t bit = startBit;
+			size_t left = count;
 
-	uintptr_t currVirt = virt, runVirt = 0;
-	uint64_t runStartBit = 0;
-	size_t runBlocks = 0, blocksLeft = blockCount;
-	bool runActive = false;
-
-	auto flushRun = [&]()
-	{
-		if(!runActive || runBlocks == 0) return;
-
-		markAllocatedRange(runStartBit, runBlocks);
-		paging->MapArea(BitOffsetToAddr(runStartBit), runVirt, runBlocks, pageFlags);
-		lastFreeBlockOffset = (runStartBit + runBlocks) % totalBlocks;
-		currVirt = runVirt + runBlocks * PAGE_SIZE;
-		runActive = false;
-		runBlocks = 0;
-	};
-
-	auto appendSegment = [&](uint64_t segStartBit, size_t segLen) -> bool
-	{
-		if(segLen == 0 || blocksLeft == 0) return blocksLeft == 0;
-
-		if(!runActive)
-		{
-			runActive = true;
-			runStartBit = segStartBit;
-			runVirt = currVirt;
-			runBlocks = 0;
-		}
-		else if(segStartBit != runStartBit + runBlocks)
-		{
-			flushRun();
-			runActive = true;
-			runStartBit = segStartBit;
-			runVirt = currVirt;
-			runBlocks = 0;
-		}
-
-		size_t take = segLen < blocksLeft ? segLen : blocksLeft;
-		runBlocks += take;
-		blocksLeft -= take;
-
-		if(blocksLeft == 0)
-		{
-			flushRun();
-			return true;
-		}
-
-		return false;
-	};
-
-	auto scanPass = [&](uint64_t qStart, uint64_t qEnd, uint64_t bitShift) -> bool
-	{
-		for(uint64_t q = qStart; q < qEnd && blocksLeft > 0; q++)
-		{
-			uint64_t qword = bm[q];
-			size_t windowBits = 64;
-
-			if(q == qStart && bitShift != 0)
+			while(left > 0)
 			{
-				qword >>= bitShift;
-				windowBits = 64 - bitShift;
+				uint64_t q = bit >> 6;
+				uint64_t off = bit & 63;
+				size_t take = left < (64 - off) ? left : (64 - off);
+				uint64_t mask = take == 64 ? UINT64_MAX : ((1ULL << take) - 1ULL);
+				bm64[q] |= (mask << off);
+				bit += take;
+				left -= take;
+			}
+		};
+
+		uintptr_t currVirt = virt, runVirt = 0;
+		uint64_t runStartBit = 0;
+		size_t runBlocks = 0, blocksLeft = blockCount;
+		bool runActive = false;
+
+		auto flushRun = [&]()
+		{
+			if(!runActive || runBlocks == 0) return;
+
+			markAllocatedRange(runStartBit, runBlocks);
+			paging->MapArea(BitOffsetToAddr(runStartBit), runVirt, runBlocks, pageFlags);
+			lastFreeBlockOffset = (runStartBit + runBlocks) % totalBlocks;
+			currVirt = runVirt + runBlocks * PAGE_SIZE;
+			runActive = false;
+			runBlocks = 0;
+		};
+
+		auto appendSegment = [&](uint64_t segStartBit, size_t segLen) -> bool
+		{
+			if(segLen == 0 || blocksLeft == 0) return blocksLeft == 0;
+
+			if(!runActive)
+			{
+				runActive = true;
+				runStartBit = segStartBit;
+				runVirt = currVirt;
+				runBlocks = 0;
+			}
+			else if(segStartBit != runStartBit + runBlocks)
+			{
+				flushRun();
+				runActive = true;
+				runStartBit = segStartBit;
+				runVirt = currVirt;
+				runBlocks = 0;
 			}
 
-			uint64_t windowMask = windowBits == 64 ? UINT64_MAX : ((1ULL << windowBits) - 1ULL);
-			qword &= windowMask;
+			size_t take = segLen < blocksLeft ? segLen : blocksLeft;
+			runBlocks += take;
+			blocksLeft -= take;
 
-			size_t localPos = 0;
-
-			while(localPos < windowBits && blocksLeft > 0)
+			if(blocksLeft == 0)
 			{
-				if(qword == 0)
-				{
-					size_t segLen = windowBits - localPos;
-					if(appendSegment(q * 64 + bitShift + localPos, segLen)) return true;
-					break;
-				}
-
-				if(qword == windowMask) break;
-
-				if(qword & 1ULL)
-				{
-					uint64_t usedLen = __builtin_ctzll(~qword);
-
-					if(usedLen > windowBits - localPos) usedLen = windowBits - localPos;
-
-					qword >>= usedLen;
-					localPos += usedLen;
-
-					continue;
-				}
-
-				uint64_t freeLen = __builtin_ctzll(qword);
-				if(freeLen > windowBits - localPos) freeLen = windowBits - localPos;
-
-				if(appendSegment(q * 64 + bitShift + localPos, freeLen)) return true;
-
-				qword >>= freeLen;
-				localPos += freeLen;
+				flushRun();
+				return true;
 			}
+
+			return false;
+		};
+
+		auto scanPass = [&](uint64_t qStart, uint64_t qEnd, uint64_t bitShift) -> bool
+		{
+			for(uint64_t q = qStart; q < qEnd && blocksLeft > 0; q++)
+			{
+				uint64_t qword = bm[q];
+				size_t windowBits = 64;
+
+				if(q == qStart && bitShift != 0)
+				{
+					qword >>= bitShift;
+					windowBits = 64 - bitShift;
+				}
+
+				uint64_t windowMask = windowBits == 64 ? UINT64_MAX : ((1ULL << windowBits) - 1ULL);
+				qword &= windowMask;
+
+				size_t localPos = 0;
+
+				while(localPos < windowBits && blocksLeft > 0)
+				{
+					if(qword == 0)
+					{
+						size_t segLen = windowBits - localPos;
+						if(appendSegment(q * 64 + bitShift + localPos, segLen)) return true;
+						break;
+					}
+
+					if(qword == windowMask) break;
+
+					if(qword & 1ULL)
+					{
+						uint64_t usedLen = __builtin_ctzll(~qword);
+
+						if(usedLen > windowBits - localPos) usedLen = windowBits - localPos;
+
+						qword >>= usedLen;
+						localPos += usedLen;
+
+						continue;
+					}
+
+					uint64_t freeLen = __builtin_ctzll(qword);
+					if(freeLen > windowBits - localPos) freeLen = windowBits - localPos;
+
+					if(appendSegment(q * 64 + bitShift + localPos, freeLen)) return true;
+
+					qword >>= freeLen;
+					localPos += freeLen;
+				}
+			}
+
+			return false;
+		};
+
+		if(scanPass(searchStartQword, totalQwords, searchStartBit)) return KRNL_SUCCESS;
+		if(searchStartBlock != 0 && scanPass(0, searchStartQword, 0)) return KRNL_SUCCESS;
+
+		return KRNL_OUT_OF_MEMORY;
+	}
+
+	// Page size is either 2MiB or 1GiB pages. Block size is 4K blocks, so we need to find contiguous physical memory ranges that are either 2MiB or 1GiB, depending on page size, and do that blockCount amount of times
+	
+	uintptr_t currVirtAddr = virt;
+	for(size_t i = 0; i < blockCount; i++)
+	{
+		auto allocRes = AllocContiguousBlocks(pageSize == PAGE_SIZE_2M ? SMALL_PAGE_COUNT_IN_2M_PAGE : SMALL_PAGE_COUNT_IN_1G_PAGE, true);
+		if(!allocRes)
+		{
+			printf("[SYSKRNL64] [PHYS ALLOC] [ERROR]: Failed to allocate a contiguous %s region for a %s large page, status: 0x%lX\r\n", pageSize == PAGE_SIZE_2M ? "2MiB" : "1GiB", pageSize == PAGE_SIZE_2M ? "2MiB" : "1GiB", allocRes.error());
+			return allocRes.error();
 		}
 
-		return false;
-	};
+		KRNL_STATUS status = paging->MapArea(allocRes.value(), currVirtAddr, 1, pageFlags, pageSize);
+		if(KRNL_ERROR(status))
+		{
+			printf("[SYSKRNL64] [PHYS ALLOC] [ERROR]: Failed to map physical contiguous %s region to virtual for a large page, status: 0x%lX\r\n", pageSize == PAGE_SIZE_2M ? "2MiB" : "1GiB", status);
+			return status;
+		}
 
-	if(scanPass(searchStartQword, totalQwords, searchStartBit)) return KRNL_SUCCESS;
-	if(searchStartBlock != 0 && scanPass(0, searchStartQword, 0)) return KRNL_SUCCESS;
+		currVirtAddr += pageSize == PAGE_SIZE_2M ? LARGE_PAGE_SIZE_2M : LARGE_PAGE_SIZE_1G;
+	}
 
-	return KRNL_OUT_OF_MEMORY;
+	return KRNL_SUCCESS;
 }
 
 bool PhysAlloc::FreeBlocks(void* base, size_t blockCount)
@@ -288,10 +319,11 @@ bool PhysAlloc::FreeBlocks(void* base, size_t blockCount)
 	uint64_t startQword = bitOffset >> 6;
 	uint64_t startBit = bitOffset & 63;
 
-	uint64_t endBit = startBit + blockCount;
+	uint64_t endOffset = bitOffset + blockCount;
+	uint64_t endBit = endOffset & 63;
 
-	uint64_t fullQwords = endBit >> 6;
-	uint64_t endRemainderBits = endBit & 63;
+	uint64_t endQword = endOffset >> 6;
+	uint64_t endRemainderBits = endOffset & 63;
 	
 	if(startBit != 0)
 	{
@@ -308,8 +340,6 @@ bool PhysAlloc::FreeBlocks(void* base, size_t blockCount)
 		startQword++;
 	}
 
-	uint64_t endQword = fullQwords;
-
 	for(uint64_t i = startQword; i < endQword; i++) bitmap64[i] = 0;
 
 	if(endRemainderBits != 0)
@@ -321,7 +351,7 @@ bool PhysAlloc::FreeBlocks(void* base, size_t blockCount)
 	if(bitOffset < lastFreeBlockOffset) lastFreeBlockOffset = bitOffset;
 
 	return true;
-}   
+}
 
 uintptr_t PhysAlloc::BitOffsetToAddr(uint64_t bitOffset)
 {
@@ -361,4 +391,45 @@ uint64_t PhysAlloc::AddrToBitOffset(uintptr_t addr)
 	}
 
 	return UINT64_MAX;
+}
+
+uint64_t PhysAlloc::GetFreeBlockCount()
+{
+	std::lock_guard lock(pallocMutex);
+	uint64_t* bitmap64 = reinterpret_cast<uint64_t*>(bitmap);
+
+	size_t qwordCount = bitmapPageCount * QWORDS_IN_PAGE;
+	uint64_t freeCount = 0;
+
+	for(size_t i = 0; i < qwordCount; i++)
+	{
+		uint64_t qword = bitmap64[i];
+
+		freeCount += __builtin_popcountll(~qword);
+	}
+
+	return freeCount;
+}
+
+uint64_t PhysAlloc::GetUsedBlockCount()
+{
+	std::lock_guard lock(pallocMutex);
+	uint64_t* bitmap64 = reinterpret_cast<uint64_t*>(bitmap);
+
+	size_t qwordCount = bitmapPageCount * QWORDS_IN_PAGE;
+	uint64_t usedCount = 0;
+
+	for(size_t i = 0; i < qwordCount; i++)
+	{
+		uint64_t qword = bitmap64[i];
+
+		usedCount += __builtin_popcountll(qword);
+	}
+
+	return usedCount;
+}
+
+uint64_t PhysAlloc::GetTotalBlockCount()
+{
+	return bitmapPageCount * PAGE_SIZE * sizeof(uint64_t);
 }

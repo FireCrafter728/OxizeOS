@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <defs.hpp>
-
 #include <stdio.hpp>
+
+#include <defs.hpp>
+#include <io.hpp>
+#include <PagingTables.hpp>
 
 using namespace BootMgr;
 
@@ -33,6 +35,11 @@ void clrscr()
 	gSystem->ConOut->ClearScreen(gSystem->ConOut);
 }
 
+void e9_putc(char c)
+{
+    outb(0xE9, c);
+}
+
 void putc(char c)
 {
 	CHAR16 chr[2];
@@ -40,6 +47,7 @@ void putc(char c)
 	chr[1] = L'\0';
 
 	gSystem->ConOut->OutputString(gSystem->ConOut, chr);
+    // e9_putc(c); // For debug purposes
 }
 
 void wputc(wchar_t c)
@@ -58,8 +66,11 @@ void wputs(const wchar_t* wstr)
 
 void puts(const char* str)
 {
-	const wchar_t* wstr = AsciiToUTF16(str);
-	wputs(wstr);
+    while(*str)
+    {
+        putc(*str);
+        str++;
+    }
 }
 
 const char HexChars[] = "0123456789abcdef";

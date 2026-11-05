@@ -23,7 +23,7 @@ KRNL_STATUS VirtAlloc::Initialize(VA_VirtAllocDesc* desc)
 	size_t tableArrayBlocks = BLOCK_COUNT(VA_TOTAL_TABLES * sizeof(VA_TableEntry));
 	uintptr_t tableArrayVirt = MapAddr + desc->System->memLayout.KrnlMemRegionSize;
 
-	KRNL_STATUS arrAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableArrayBlocks, tableArrayVirt, PTE_PRESENT | PTE_RW | PTE_NX);
+	KRNL_STATUS arrAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableArrayBlocks, tableArrayVirt, PAGE_SIZE_4K, PTE_PRESENT | PTE_RW | PTE_NX);
 	if(arrAllocRes != KRNL_SUCCESS)
 	{
 		printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to allocate %llu blocks for VA Table descriptor array\r\n", tableArrayBlocks);
@@ -39,7 +39,7 @@ KRNL_STATUS VirtAlloc::Initialize(VA_VirtAllocDesc* desc)
 	size_t tableBlocks = BLOCK_COUNT(sizeof(VA_Table));
 	uintptr_t initTableVirt = reinterpret_cast<uintptr_t>(tableArray) + tableArrayBlocks * BLOCK_SIZE;
 
-	KRNL_STATUS initTableAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableBlocks, initTableVirt, PTE_PRESENT | PTE_RW | PTE_NX);
+	KRNL_STATUS initTableAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableBlocks, initTableVirt, PAGE_SIZE_4K, PTE_PRESENT | PTE_RW | PTE_NX);
 	if(initTableAllocRes != KRNL_SUCCESS)
 	{
 		printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to allocate %llu blocks for initial VA Table\r\n", tableBlocks);
@@ -256,7 +256,6 @@ KRNL_STATUS VirtAlloc::InsertNode(uintptr_t base, size_t totalBlocks, uint64_t f
 
 	if(skipTresholdCheck) return KRNL_SUCCESS;
 
-
 	// Check if total free nodes accross all tables is below a treshold
 
 	uint64_t totalFreeNodes = 0;
@@ -281,14 +280,14 @@ KRNL_STATUS VirtAlloc::InsertNode(uintptr_t base, size_t totalBlocks, uint64_t f
 
 		size_t tableBlocks = BLOCK_COUNT(sizeof(VA_Table));
 
-		auto virtSearchRes = FindFreeVirtualMemory(tableBlocks);
+		auto virtSearchRes = FindFreeVirtualMemory(tableBlocks, PAGE_SIZE_4K);
 		if(!virtSearchRes)
 		{
 			printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to find a virtual address region to fit a new virtual range table\r\n");
 			return virtSearchRes.error();
 		}
 
-		KRNL_STATUS tableAllocRes = desc.physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableBlocks, virtSearchRes.value(), PTE_PRESENT | PTE_RW | PTE_NX);
+		KRNL_STATUS tableAllocRes = desc.physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableBlocks, virtSearchRes.value(), PAGE_SIZE_4K, PTE_PRESENT | PTE_RW | PTE_NX);
 		if(tableAllocRes != KRNL_SUCCESS)
 		{
 			printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to allocate %llu blocks for an expasion VA Table\r\n", tableBlocks);
@@ -326,16 +325,17 @@ void VirtAlloc::SetupInitialFreeList(VA_TableEntry* tableEntry)
 	fNode->nextNode = nullptr;
 }
 
-std::expected<void*, KRNL_STATUS> VirtAlloc::AllocateBlocks(size_t blockCount, uint64_t flags)
+std::expected<void*, KRNL_STATUS> VirtAlloc::AllocateBlocks(size_t blockCount, uint64_t flags, bool unlockMutex)
 {
-	std::lock_guard lock(vallocMutex);
 	if(blockCount == 0) return nullptr;
+	std::unique_lock<std::mutex> lock(vallocMutex, std::defer_lock);
+	if(!unlockMutex) lock.lock();
 
 	// determine if allocating physical memory is needed
 	// if the allocation is for MMIO, physical memory allocation is not needed
 	// or if the allocation shouldn't backed by physical memory, physical memory allocation is not needed
 
-	auto vmFindRes = FindFreeVirtualMemory(blockCount, flags & VA_NODE_FLAG_USER_ALLOC);
+	auto vmFindRes = FindFreeVirtualMemory(blockCount, GetPageSizeFromFlags(flags), flags & VA_NODE_FLAG_USER_ALLOC);
 	if(!vmFindRes)
 	{
 		printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to find free virtual memory range for %llu blocks\r\n", blockCount);
@@ -351,9 +351,9 @@ std::expected<void*, KRNL_STATUS> VirtAlloc::AllocateBlocks(size_t blockCount, u
 		if(flags & VA_NODE_FLAG_USED) pageFlags |= PTE_PRESENT;
 		if(!(flags & VA_NODE_FLAG_NO_WRITE_ACCESS)) pageFlags |= PTE_RW;
 		if(flags & VA_NODE_FLAG_NO_EXECUTE_ACCESS) pageFlags |= PTE_NX;
-		if(flags & VA_NODE_FLAG_USER_ALLOC) pageFlags |= PTE_USER; 
+		if(flags & VA_NODE_FLAG_USER_ALLOC) pageFlags |= PTE_US;
 
-		KRNL_STATUS pAllocRes = desc.physAlloc->AllocSparseBlocksToContiguousVirtualRange(blockCount, vaddr, pageFlags);
+		KRNL_STATUS pAllocRes = desc.physAlloc->AllocSparseBlocksToContiguousVirtualRange(blockCount, vaddr, GetPageSizeFromFlags(flags), pageFlags);
 		if(pAllocRes != KRNL_SUCCESS)
 		{
 			printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to allocate physical memory\r\n");
@@ -363,20 +363,22 @@ std::expected<void*, KRNL_STATUS> VirtAlloc::AllocateBlocks(size_t blockCount, u
 
 	// Insert node into region tables
 
-	KRNL_STATUS insertErr = InsertNode(vaddr, blockCount, flags);
-	if(insertErr != KRNL_SUCCESS) {
+	KRNL_STATUS status = InsertNode(vaddr, blockCount, flags);
+	if(status != KRNL_SUCCESS) {
 		printf("[SYSKRNL64] [VIRT ALLOC] [ERROR]: Failed to insert new virtual region descriptor node\r\n");
-		return insertErr;
+		return std::unexpected<KRNL_STATUS>(status);
 	}
 
 	return reinterpret_cast<void*>(vaddr);
 }
 
-std::expected<uintptr_t, KRNL_STATUS> VirtAlloc::FindFreeVirtualMemory(size_t blockCount, bool user)
+std::expected<uintptr_t, KRNL_STATUS> VirtAlloc::FindFreeVirtualMemory(size_t blockCount, PT_PageSize pageSize, bool user)
 {
 	if(blockCount == 0) return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
+
+	size_t blockSize = pageSize == PAGE_SIZE_4K ? BLOCK_SIZE : (pageSize == PAGE_SIZE_2M ? LARGE_PAGE_SIZE_2M : LARGE_PAGE_SIZE_1G);
 	
-	const size_t size = blockCount * BLOCK_SIZE;
+	const size_t size = blockCount * blockSize;
 	const uintptr_t rangeStart = user ? USERSPACE_VADDR_START : KERNEL_VADDR_START;
 	const uintptr_t rangeEnd = user ? USERSPACE_VADDR_END : KERNEL_VADDR_END;
 
@@ -388,7 +390,7 @@ std::expected<uintptr_t, KRNL_STATUS> VirtAlloc::FindFreeVirtualMemory(size_t bl
 	while(node)
 	{
 		uintptr_t nodeStart = node->base;
-		uintptr_t nodeEnd = node->base + node->totalBlocks * BLOCK_SIZE;
+		uintptr_t nodeEnd = node->base + node->totalBlocks * blockSize;
 
 		if(nodeEnd <= rangeStart)
 		{
@@ -478,18 +480,21 @@ KRNL_STATUS VirtAlloc::FreeBlocks(void* base)
 		
 		uintptr_t prevPaddr = 0, runStartPaddr = 0;
 		size_t runLen = 0;
+
+		PT_PageSize nodePageSize = GetPageSizeFromFlags(node->flags);
+		size_t blockSizeMultiplier = nodePageSize == PAGE_SIZE_4K ? 1 : (nodePageSize == PAGE_SIZE_2M ? LARGE_PAGE_SIZE_2M / BLOCK_SIZE : LARGE_PAGE_SIZE_1G / BLOCK_SIZE);
 		
 		auto flushRun = [&]()
 		{
 			if(runLen == 0) return;
-			desc.physAlloc->FreeBlocks(reinterpret_cast<void*>(runStartPaddr), runLen);
+			desc.physAlloc->FreeBlocks(reinterpret_cast<void*>(runStartPaddr), runLen * blockSizeMultiplier);
 			runLen = 0;
 		};
 	
 		for(size_t i = 0; i < blockCount; i++)
 		{
-			uintptr_t vaddr = startVaddr + i * BLOCK_SIZE;
-			uintptr_t paddr = paging->GetPhys(vaddr);
+			uintptr_t vaddr = startVaddr + i * BLOCK_SIZE * blockSizeMultiplier;
+			uintptr_t paddr = paging->GetPhysAddr(vaddr);
 			if(paddr == 0)
 			{
 				flushRun();
@@ -501,7 +506,7 @@ KRNL_STATUS VirtAlloc::FreeBlocks(void* base)
 				runStartPaddr = paddr;
 				runLen = 1;
 			}
-			else if(paddr == prevPaddr + BLOCK_SIZE) runLen++;
+			else if(paddr == prevPaddr + BLOCK_SIZE * blockSizeMultiplier) runLen++;
 			else
 			{
 				flushRun();
@@ -514,7 +519,7 @@ KRNL_STATUS VirtAlloc::FreeBlocks(void* base)
 	
 		flushRun();
 	
-		paging->FreeArea(startVaddr, blockCount);
+		paging->UnmapArea(startVaddr, blockCount, nodePageSize);
 	}
 
 	// Remove the node and update the red-black tree structure to match

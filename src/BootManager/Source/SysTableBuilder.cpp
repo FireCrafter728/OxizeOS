@@ -15,6 +15,7 @@ using namespace BootMgr::SysTable;
 
 SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TABLE* gSystem)
 {
+	
 	// Get UEFI Memory map
 	efiMemmap = nullptr;
 	uint64_t memmapSize = 0, mapKey;
@@ -49,8 +50,9 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 
 	efiMemmapEntryCount = memmapSize / entrySize;
 
+	
 	// Calculate total physical memory installed
-	size_t totalMemoryPages = 0;
+	size_t usableMemoryPages = 0;
 	for(size_t i = 0; i < efiMemmapEntryCount; i++)
 	{
 		EFI_MEMORY_DESCRIPTOR* desc = reinterpret_cast<EFI_MEMORY_DESCRIPTOR*>((uint8_t*)efiMemmap + i * entrySize);
@@ -64,12 +66,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 			case EfiRuntimeServicesCode:
 			case EfiRuntimeServicesData:
 			case EfiConventionalMemory:
-			case EfiACPIMemoryNVS:
-			case EfiUnusableMemory:
-			case EfiReservedMemoryType:
-			case EfiMemoryMappedIO:
-			case EfiMemoryMappedIOPortSpace:
-			case EfiACPIReclaimMemory: totalMemoryPages += desc->NumberOfPages; break;
+			case EfiACPIReclaimMemory: usableMemoryPages += desc->NumberOfPages; break;
 			default: break;
 		}
 	}
@@ -85,30 +82,27 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 		printf("[BOOTMGR] [SysTableBuilder] [ERROR]: Failed to allocate a page for SMP Thread bring up\r\n");
 		return nullptr;
 	}
-
-	// Get page count needed for the page tables
-	size_t ptCount = (totalMemoryPages + 511) / 512;
-	size_t pdCount = (ptCount + 511) / 512;
-	size_t pdptCount = (pdCount + 511) / 512;
-	size_t pml4Count = (pdptCount + 511) / 512;
-	size_t PageTableReservePages = ptCount + pdCount + pdptCount + pml4Count;
+	
 
 	// Get page count needed for the physical bitmap allocator
-	size_t BytesNeededForPhysAlloc = (totalMemoryPages + 7) / 8; // 1 bit / page
+	size_t BytesNeededForPhysAlloc = (usableMemoryPages + 7) / 8; // 1 bit / page
 	size_t PagesNeededForPhysAlloc = (BytesNeededForPhysAlloc + 0xFFF) / 0x1000;
 
 	const size_t SysTablePages = PAGE_ALIGN_UP(sizeof(SystemTable)) / 0x1000;
 	const size_t bufSize = efiMemmapEntryCount * sizeof(MemoryRegion);
 	const size_t bufPages = (bufSize + 0xFFF) / 0x1000;
 
+	// Count the total pages needed for the 2 PT blocks
+	const size_t pageTableReservePages = (2 * sizeof(PageTableBlock) + 0xFFF) / 0x1000;
+
 	// Total buffer size:
-	// Pages needed for page tables + Guard page
+	// Pages needed for 2 PT blocks + Guard page
 	// Pages needed for the physical bitmap allocator + Guard page
 	// 32KiB kernel bootstrap stack + Guard page
 	// Pages needed to store system table + guard page
 	// Pages needed to store custom memory map + guard page
 	// Pages needed for the SysKrnl64
-	const size_t totalBufferSize = PageTableReservePages + 1 + PagesNeededForPhysAlloc + 1 + 8 + 1 + SysTablePages + 1 + bufPages + 1 + SysKrnl64PageCount;
+	const size_t totalBufferSize = pageTableReservePages + 1 + PagesNeededForPhysAlloc + 1 + 8 + 1 + SysTablePages + 1 + bufPages + 1 + SysKrnl64PageCount;
 
 	// Allocate another buffer with space enough for all of our regions for our own memory table
 
@@ -126,13 +120,14 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 		}
 	}
 
+	
 	memset((void*)regionStart, 0, totalBufferSize * 0x1000);
+	
 
 	static uintptr_t GuardPages[5];
 
 	uint64_t* PageTablesAddr = reinterpret_cast<uint64_t*>(regionStart);
-	PageTablesPhys = reinterpret_cast<uintptr_t>(PageTablesAddr);
-	regionOffset += PageTableReservePages;
+	regionOffset += pageTableReservePages;
 	GuardPages[0] = regionOffset++;
 	uintptr_t PhysAllocAddr = regionStart + regionOffset * 0x1000;
 	regionOffset += PagesNeededForPhysAlloc;
@@ -155,6 +150,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 		printf("[BOOTMGR] [SysTableBuilder] [ERROR]: Failed to free old Memmap buffer: 0x%llX\r\n", lastStatus);
 		return nullptr;
 	}
+	
 
 	efiMemmap = nullptr;
 	memmapSize = 0, mapKey = 0;
@@ -189,6 +185,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 
 	efiMemmapEntryCount = memmapSize / entrySize;
 	
+
 	// Now that we have the buffer, we fill it out.
 
 	MemoryRegion* lastRegion = nullptr;
@@ -359,6 +356,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 			lastRegion = newRegion;
 		}
 	}
+	
 
 	// Query the GOP Framebuffer
 	gop = nullptr;
@@ -409,6 +407,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 		}
 	}
 
+	
 	// Query the ACPI RSDP
 
 	EFI_CONFIGURATION_TABLE* cfgTable = gSystem->ConfigurationTable;
@@ -421,6 +420,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 			break;
 		}
 	}
+	
 
 	// Query the SMBIOS 3.x, if not found -> SMBIOS 2.x
 
@@ -447,86 +447,251 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 			break;
 		}
 	}
+	
 
 	uint64_t* PageTables = reinterpret_cast<uint64_t*>(PageTablesAddr);
+	
+	// // Setup page tables to map out the entire Software Reserved(kernel) region
+
+	// // Setup the free list for O(1) access of the page tables
+
+	// struct PageTableNode {
+	// 	PageTableNode* next;
+	// };
+
+	// PageTableNode* freeListHead = reinterpret_cast<PageTableNode*>(PageTables + 512);
+	// PageTableNode* node = freeListHead;
+
+	// for(size_t i = 1; i < PageTableReservePages; i++) {
+	// 	node->next = reinterpret_cast<PageTableNode*>(PageTables + i * 512);
+	// 	node = node->next;
+	// }
+
+	// node->next = nullptr;
+
+	// auto allocate_page_table = [&]() -> uint64_t* {
+	// 	PageTableNode* page = freeListHead;
+	// 	freeListHead = freeListHead->next;
+	// 	memset(page, 0, 0x1000);
+	// 	return reinterpret_cast<uint64_t*>(page);
+	// };
+	
+	// // Setup a lambda for cleaner code
+
+	// auto map_page = [&](uint64_t* PML4, uintptr_t phys, uintptr_t virt) {
+	// 	const uint16_t pml4_idx = (virt >> 39) & 0x1FF;
+	// 	const uint16_t pdpt_idx = (virt >> 30) & 0x1FF;
+	// 	const uint16_t pd_idx = (virt >> 21) & 0x1FF;
+	// 	const uint16_t pt_idx = (virt >> 12) & 0x1FF;
+
+	// 	uint64_t* pdpt_entry = &PML4[pml4_idx];
+	// 	if(!(*pdpt_entry & PTE_PRESENT)) {
+	// 		uint64_t* new_pdpt = allocate_page_table();
+	// 		*pdpt_entry = MAKE_PTE(reinterpret_cast<uintptr_t>(new_pdpt), PTE_PRESENT | PTE_RW);
+	// 	}
+	// 	uint64_t* pdpt = reinterpret_cast<uint64_t*>(*pdpt_entry & PTE_PHYS_MASK);
+
+	// 	uint64_t* pd_entry = &pdpt[pdpt_idx];
+	// 	if(!(*pd_entry & PTE_PRESENT)) {
+	// 		uint64_t* new_pd = allocate_page_table();
+	// 		*pd_entry = MAKE_PTE(reinterpret_cast<uintptr_t>(new_pd), PTE_PRESENT | PTE_RW);
+	// 	}
+
+	// 	uint64_t* pd = reinterpret_cast<uint64_t*>(*pd_entry & PTE_PHYS_MASK);
+
+	// 	uint64_t* pt_entry = &pd[pd_idx];
+	// 	if(!(*pt_entry & PTE_PRESENT)) {
+	// 		uint64_t* new_pt = allocate_page_table();
+	// 		*pt_entry = MAKE_PTE(reinterpret_cast<uintptr_t>(new_pt), PTE_PRESENT | PTE_RW);
+	// 	}
+
+	// 	uint64_t* pt = reinterpret_cast<uint64_t*>(*pt_entry & PTE_PHYS_MASK);
+
+	// 	pt[pt_idx] = MAKE_PTE(phys, PTE_PRESENT | PTE_RW);
+	// };
+
+	// // Map entire kernel memory region starting from 0xFFFF800000000000
+
+	// for(size_t i = 0; i < totalBufferSize; i++) {
+	// 	for(size_t j = 0; j < sizeof(GuardPages) / sizeof(GuardPages[0]); j++) if((MapAddr + i * 0x1000) - MapAddr == GuardPages[j] * 0x1000) continue;
+	// 	map_page(PageTables, regionStart + i * 0x1000, MapAddr + i * 0x1000);
+	// }
+
+	// // Map an extra page for the CR3 switch
+
+	// map_page(PageTables, StackAddr, StackAddr);
+
+	// // Identity map the SMP Bringup bootstrap code page
+
+	// map_page(PageTables, bringupPageLimit, bringupPageLimit);
+
+
 	// Setup page tables to map out the entire Software Reserved(kernel) region
+	// Also setup the Physical Address tables to be able to translate physical to virtual, needed for page table traversal
 
-	// Setup the free list for O(1) access of the page tables
+	// Variables
 
-	struct PageTableNode {
-		PageTableNode* next;
-	};
+	const size_t virtualMemoryPagesNeeded = totalBufferSize + 1; // Total pages + SMP Bringup page
 
-	PageTableNode* freeListHead = reinterpret_cast<PageTableNode*>(PageTables + 512);
-	PageTableNode* node = freeListHead;
+	const size_t ptTablesNeeded = (virtualMemoryPagesNeeded + PAGE_TABLE_ENTRIES_IN_TABLE - 1) / PAGE_TABLE_ENTRIES_IN_TABLE;
+	const size_t pdTablesNeeded = (ptTablesNeeded + PAGE_TABLE_ENTRIES_IN_TABLE - 1) / PAGE_TABLE_ENTRIES_IN_TABLE;
+	const size_t pdptTablesNeeded = (pdTablesNeeded + PAGE_TABLE_ENTRIES_IN_TABLE - 1) / PAGE_TABLE_ENTRIES_IN_TABLE;
+	const size_t pageTablesNeeded = ptTablesNeeded + pdTablesNeeded + pdptTablesNeeded + 1;
 
-	for(size_t i = 1; i < PageTableReservePages; i++) {
-		node->next = reinterpret_cast<PageTableNode*>(PageTables + i * 512);
-		node = node->next;
+	if(pageTablesNeeded > PAGE_TABLES_IN_BLOCK)
+	{
+		printf("[BOOTMGR] [SysTableBuilder] [ERROR]: Not enough size to fit all of the new page tables inside the page block, required: %llu tables, available: %llu tables\r\n", pageTablesNeeded, PAGE_TABLES_IN_BLOCK);
+		return nullptr;
 	}
 
-	node->next = nullptr;
+	// Setup the root PT table
 
-	auto allocate_page_table = [&]() -> uint64_t* {
-		PageTableNode* page = freeListHead;
-		freeListHead = freeListHead->next;
-		memset(page, 0, 0x1000);
-		return reinterpret_cast<uint64_t*>(page);
-	};
+	PageTableBlock* rootPTBlock = reinterpret_cast<PageTableBlock*>(PageTables);
+	System->rootPTBlock = reinterpret_cast<PageTableBlock*>(reinterpret_cast<uintptr_t>(rootPTBlock) - regionStart + MapAddr);
+
+	rootPTBlock = reinterpret_cast<PageTableBlock*>(PageTables);
+	rootPTBlock->metadata.nextBlock = System->rootPTBlock + 1;
+	rootPTBlock->metadata.previousBlock = nullptr;
+	rootPTBlock->metadata.blockIndex = 0;
+
+	rootPTBlock->metadata.PT_nextFreeSearchHint = 1;
+	rootPTBlock->metadata.PT_totalUsedTables = 1;
+
+	rootPTBlock->metadata.PA_nextFreeSearchHint = 1;
+	rootPTBlock->metadata.PA_totalUsedTables = 1;
+
+	rootPTBlock->metadata.usedPTTables[0] = true;
+	rootPTBlock->metadata.usedPATables[0] = true;
+
+	// Setup the secondary PT table for extra allocation space for the kernel
+
+	PageTableBlock* secondaryBlock = rootPTBlock + 1;
+	secondaryBlock->metadata.nextBlock = nullptr;
+	secondaryBlock->metadata.previousBlock = System->rootPTBlock;
+	secondaryBlock->metadata.blockIndex = 1;
+
+	secondaryBlock->metadata.PT_nextFreeSearchHint = 0;
+	secondaryBlock->metadata.PT_totalUsedTables = 0;
+
+	secondaryBlock->metadata.PA_nextFreeSearchHint = 0;
+	secondaryBlock->metadata.PA_totalUsedTables = 0;
+
 	
-	// Setup a lambda for cleaner code
+	auto InsertPATable = [&](uint64_t flags) -> uint64_t
+	{
+		// Search for a free table entry inside the root PT Block
 
-	auto map_page = [&](uint64_t* PML4, uintptr_t phys, uintptr_t virt) {
+		for(size_t i = rootPTBlock->metadata.PA_nextFreeSearchHint; i < PAGE_TABLES_IN_BLOCK - 1; i++)
+		{
+			if(!rootPTBlock->metadata.usedPATables[i])
+			{
+				uintptr_t tableAddr = reinterpret_cast<uintptr_t>(&rootPTBlock->paTables[i]) - regionStart + MapAddr;
+				rootPTBlock->metadata.usedPATables[i] = true;
+				rootPTBlock->metadata.PA_totalUsedTables++;
+				return MAKE_PA_ENTRY(tableAddr, flags);
+			}
+		}
+
+		return 0;
+	};
+
+	auto InsertPageTable = [&](uint64_t flags) -> uint64_t
+	{
+		// Search for a free table entry inside the root PT Block
+
+		for(size_t i = rootPTBlock->metadata.PT_nextFreeSearchHint; i < PAGE_TABLES_IN_BLOCK - 1; i++)
+		{
+			if(!rootPTBlock->metadata.usedPTTables[i])
+			{
+				uintptr_t tableAddr = reinterpret_cast<uintptr_t>(&rootPTBlock->tables[i]);
+				rootPTBlock->metadata.usedPTTables[i] = true;
+				rootPTBlock->metadata.PT_totalUsedTables++;
+				return MAKE_PTE(tableAddr, flags);
+			}
+		}
+
+		return 0;
+	};
+
+	PageTable* PML4 = &rootPTBlock->tables[0];
+	PhysAddrTable* PML4_Phys = &rootPTBlock->paTables[0];
+
+	auto AddPhysAddrTranslation = [&](uintptr_t phys, uintptr_t virt) {
+		const uint16_t pml4_idx = (phys >> 39) & 0x1FF;
+		const uint16_t pdpt_idx = (phys >> 30) & 0x1FF;
+		const uint16_t pd_idx = (phys >> 21) & 0x1FF;
+		const uint16_t pt_idx = (phys >> 12) & 0x1FF;
+
+		uint64_t* pdpt_entry = &PML4_Phys->entries[pml4_idx];
+		if(!(*pdpt_entry & PA_FLAG_PRESENT)) *pdpt_entry = InsertPATable(PA_FLAG_PRESENT);
+		uint64_t* pdpt = reinterpret_cast<uint64_t*>((*pdpt_entry & PA_VIRT_MASK) - MapAddr + regionStart);
+
+		uint64_t* pd_entry = &pdpt[pdpt_idx];
+		if(!(*pd_entry & PA_FLAG_PRESENT)) *pd_entry = InsertPATable(PA_FLAG_PRESENT);
+		uint64_t* pd = reinterpret_cast<uint64_t*>((*pd_entry & PA_VIRT_MASK) - MapAddr + regionStart);
+
+		uint64_t* pt_entry = &pd[pd_idx];
+		if(!(*pt_entry & PA_FLAG_PRESENT)) *pt_entry = InsertPATable(PA_FLAG_PRESENT);
+		uint64_t* pt = reinterpret_cast<uint64_t*>((*pt_entry & PA_VIRT_MASK) - MapAddr + regionStart);
+
+		pt[pt_idx] = MAKE_PA_ENTRY(virt, PA_FLAG_PRESENT);
+	};
+
+	auto MapPage = [&](uintptr_t phys, uintptr_t virt) {
 		const uint16_t pml4_idx = (virt >> 39) & 0x1FF;
 		const uint16_t pdpt_idx = (virt >> 30) & 0x1FF;
 		const uint16_t pd_idx = (virt >> 21) & 0x1FF;
 		const uint16_t pt_idx = (virt >> 12) & 0x1FF;
-
-		uint64_t* pdpt_entry = &PML4[pml4_idx];
-		if(!(*pdpt_entry & PTE_PRESENT)) {
-			uint64_t* new_pdpt = allocate_page_table();
-			*pdpt_entry = MAKE_PTE(reinterpret_cast<uintptr_t>(new_pdpt), PTE_PRESENT | PTE_RW);
+		volatile uint64_t* pdpt_entry = &PML4->entries[pml4_idx];
+		if(!(*pdpt_entry & PTE_PRESENT))
+		{
+			*pdpt_entry = InsertPageTable(PTE_PRESENT | PTE_RW);
+			uintptr_t tablePhysAddr = *pdpt_entry & PTE_PHYS_MASK;
+			AddPhysAddrTranslation(tablePhysAddr, tablePhysAddr - regionStart + MapAddr);
 		}
-		uint64_t* pdpt = reinterpret_cast<uint64_t*>(*pdpt_entry & PTE_PHYS_MASK);
+		volatile uint64_t* pdpt = reinterpret_cast<volatile uint64_t*>(*pdpt_entry & PTE_PHYS_MASK);
 
-		uint64_t* pd_entry = &pdpt[pdpt_idx];
-		if(!(*pd_entry & PTE_PRESENT)) {
-			uint64_t* new_pd = allocate_page_table();
-			*pd_entry = MAKE_PTE(reinterpret_cast<uintptr_t>(new_pd), PTE_PRESENT | PTE_RW);
+		volatile uint64_t* pd_entry = &pdpt[pdpt_idx];
+		if(!(*pd_entry & PTE_PRESENT))
+		{
+			*pd_entry = InsertPageTable(PTE_PRESENT | PTE_RW);
+			uintptr_t tablePhysAddr = *pd_entry & PTE_PHYS_MASK;
+			AddPhysAddrTranslation(tablePhysAddr, tablePhysAddr - regionStart + MapAddr);
 		}
+		volatile uint64_t* pd = reinterpret_cast<volatile uint64_t*>(*pd_entry & PTE_PHYS_MASK);
 
-		uint64_t* pd = reinterpret_cast<uint64_t*>(*pd_entry & PTE_PHYS_MASK);
-
-		uint64_t* pt_entry = &pd[pd_idx];
-		if(!(*pt_entry & PTE_PRESENT)) {
-			uint64_t* new_pt = allocate_page_table();
-			*pt_entry = MAKE_PTE(reinterpret_cast<uintptr_t>(new_pt), PTE_PRESENT | PTE_RW);
+		volatile uint64_t* pt_entry = &pd[pd_idx];
+		if(!(*pt_entry & PTE_PRESENT))
+		{
+			*pt_entry = InsertPageTable(PTE_PRESENT | PTE_RW);
+			uintptr_t tablePhysAddr = *pt_entry & PTE_PHYS_MASK;
+			AddPhysAddrTranslation(tablePhysAddr, tablePhysAddr - regionStart + MapAddr);
 		}
-
-		uint64_t* pt = reinterpret_cast<uint64_t*>(*pt_entry & PTE_PHYS_MASK);
+		volatile uint64_t* pt = reinterpret_cast<volatile uint64_t*>(*pt_entry & PTE_PHYS_MASK);
 
 		pt[pt_idx] = MAKE_PTE(phys, PTE_PRESENT | PTE_RW);
+		AddPhysAddrTranslation(phys, virt);
 	};
 
 	// Map entire kernel memory region starting from 0xFFFF800000000000
-
+	
 	for(size_t i = 0; i < totalBufferSize; i++) {
 		for(size_t j = 0; j < sizeof(GuardPages) / sizeof(GuardPages[0]); j++) if((MapAddr + i * 0x1000) - MapAddr == GuardPages[j] * 0x1000) continue;
-		map_page(PageTables, regionStart + i * 0x1000, MapAddr + i * 0x1000);
+		MapPage(regionStart + i * 0x1000, MapAddr + i * 0x1000);
 	}
 
 	// Map an extra page for the CR3 switch
 
-	map_page(PageTables, StackAddr, StackAddr);
+	MapPage(StackAddr, StackAddr);
 
 	// Identity map the SMP Bringup bootstrap code page
 
-	map_page(PageTables, bringupPageLimit, bringupPageLimit);
+	MapPage(bringupPageLimit, bringupPageLimit);
+
+	PageTablesPhys = reinterpret_cast<uintptr_t>(&System->rootPTBlock->tables[0]) - MapAddr + regionStart;
 
 	// Store memory layouts
 
-	System->memLayout.PageTableAddr = reinterpret_cast<uintptr_t>(PageTables) - regionStart + MapAddr;
-	System->memLayout.PageTablePageCount = PageTableReservePages;
 	System->memLayout.PhysAllocBitmapAddr = PhysAllocAddr - regionStart + MapAddr;
 	System->memLayout.PhysAllocBitmapPages = PagesNeededForPhysAlloc;
 	System->memLayout.StackAddr = StackAddr - regionStart + MapAddr;
@@ -535,16 +700,15 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 	System->memLayout.SysKrnl64LoadSize = SysKrnl64PageCount * 0x1000;
 	System->memLayout.KrnlMemRegionSize = regionOffset * 0x1000;
 	System->memLayout.regionStartPhys = regionStart;
-	System->memLayout.NextPageTableFreePtr = reinterpret_cast<uintptr_t>(freeListHead);
 	System->memLayout.SMPThreadBringupPageAddr = bringupPageLimit;
-	System->usableRAMPages = totalMemoryPages;
+	System->usableRAMPages = usableMemoryPages;
 
 	// Store kernel structure memory regions
 
 	// Page Tables
 	System->kernelStructureRegions[0].phys = reinterpret_cast<uintptr_t>(PageTables);
-	System->kernelStructureRegions[0].virt = System->memLayout.PageTableAddr;
-	System->kernelStructureRegions[0].totalPages = PageTableReservePages;
+	System->kernelStructureRegions[0].virt = reinterpret_cast<uintptr_t>(System->rootPTBlock);
+	System->kernelStructureRegions[0].totalPages = pageTableReservePages;
 	System->kernelStructureRegions[0].guardPage = true;
 	System->kernelStructureRegions[0].writeProtected = false;
 	System->kernelStructureRegions[0].execProtected = true;
@@ -596,6 +760,7 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 	System->kernelStructureRegions[6].guardPage = false;
 	System->kernelStructureRegions[6].writeProtected = false;
 	System->kernelStructureRegions[6].execProtected = false;
+	
 
 	// Get Boot Time and convert it to our own format and retrieve TSC value
 
@@ -652,5 +817,6 @@ SystemTable* SysTable::BuildSystemTable(size_t SysKrnl64PageCount, EFI_SYSTEM_TA
 	}
 	
 	lastStatus = EFI_SUCCESS;
+	
 	return System;
 }

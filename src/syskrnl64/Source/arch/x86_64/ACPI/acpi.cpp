@@ -70,7 +70,7 @@ bool ACPI::Initialize(SystemTable* System)
 
 	if(mapPages > 1)
 	{
-		paging->FreeArea(reinterpret_cast<uintptr_t>(xsdt), 1);
+		paging->UnmapArea(reinterpret_cast<uintptr_t>(xsdt), 1);
 		virtAlloc->FreeBlocks(xsdt);
 
 		xsdtAllocRes = virtAlloc->AllocateBlocks(mapPages, VA_NODE_FLAG_MMIO | VA_NODE_FLAG_NO_EXECUTE_ACCESS | VA_NODE_FLAG_USED);
@@ -169,7 +169,7 @@ ACPI_SDTHeader* ACPI::GetMappedStructure(uint32_t signature)
 		uint32_t entrySig32 = *reinterpret_cast<uint32_t*>(&entry->Signature);
 
 		if(entrySig32 != signature) {
-			paging->FreeArea(PAGE_ALIGN_DOWN(reinterpret_cast<uintptr_t>(entry)), 1);
+			paging->UnmapArea(PAGE_ALIGN_DOWN(reinterpret_cast<uintptr_t>(entry)), 1);
 			virtAlloc->FreeBlocks(virtAllocRes.value());
 			continue;
 		}
@@ -178,7 +178,7 @@ ACPI_SDTHeader* ACPI::GetMappedStructure(uint32_t signature)
 
 		size_t mapPages = PAGE_ALIGN_UP(entry->Length) / PAGE_SIZE;
 
-		paging->FreeArea(PAGE_ALIGN_DOWN(reinterpret_cast<uintptr_t>(entry)), 1);
+		paging->UnmapArea(PAGE_ALIGN_DOWN(reinterpret_cast<uintptr_t>(entry)), 1);
 		virtAlloc->FreeBlocks(virtAllocRes.value());
 
 		virtAllocRes = virtAlloc->AllocateBlocks(mapPages, VA_NODE_FLAG_MMIO | VA_NODE_FLAG_NO_EXECUTE_ACCESS | VA_NODE_FLAG_USED);

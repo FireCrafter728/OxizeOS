@@ -7,8 +7,6 @@
 
 #include <Uefi.h>
 
-constexpr size_t PAGE_SIZE = 0x1000;
-
 #define PACK __attribute__((packed))
 #define FPACK __attribute__((packed, aligned(1)))
 

@@ -93,6 +93,7 @@ KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 
 	for(size_t i = 0; i < lpDescs.size(); i++)
 	{
+		
 		LPDesc* desc = &lpDescs[i];
 		if(desc->lpState == LP_STATE_ONLINE) continue; // Skip the BSP
 
@@ -365,7 +366,7 @@ void LCPU::SendStartupIPI(LPDesc* lpDesc)
 	// send a second SIPI in case the LP missed the first SIPI
 
 	initDesc->apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_SIPI | startupVector);
-
+	
 	// Wait until the delivery status is cleared
 
 	while(initDesc->apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();

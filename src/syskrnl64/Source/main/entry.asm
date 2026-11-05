@@ -62,7 +62,7 @@ _start:
 	mov rbp, rsp
 
 	mov rcx, [SysTablePtr]
-	mov rsi, rsp
+	mov rdx, rsp
 
 	sub rsp, 32
 

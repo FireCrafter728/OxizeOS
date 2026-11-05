@@ -3,7 +3,7 @@
 #include <string.hpp>
 
 // Optimized memset function operating in quad-words
-void* memset(void* ptr, int value, size_t num)
+ASMCALL void* memset(void* ptr, int value, size_t num)
 {
 	// Pad the buffer until the address becomes 8 byte aligned
 	uint8_t* u8Ptr = reinterpret_cast<uint8_t*>(ptr);
@@ -35,7 +35,7 @@ void* memset(void* ptr, int value, size_t num)
 	return ptr;
 }
 
-int memcmp(const void* ptr1, const void* ptr2, size_t num)
+ASMCALL int memcmp(const void* ptr1, const void* ptr2, size_t num)
 {
 	const uint8_t* u8Ptr1 = reinterpret_cast<const uint8_t*>(ptr1);
 	const uint8_t* u8Ptr2 = reinterpret_cast<const uint8_t*>(ptr2);
@@ -46,7 +46,7 @@ int memcmp(const void* ptr1, const void* ptr2, size_t num)
 }
 
 // Optimized memcpy function operating in quad words
-void* memcpy(void* dst, const void* src, size_t num)
+ASMCALL void* memcpy(void* dst, const void* src, size_t num)
 {
 	// Copy to the dest in bytes until the dest ptr becomes 8 byte aligned
 	uint8_t* u8Dst = reinterpret_cast<uint8_t*>(dst);
@@ -82,7 +82,7 @@ void* memcpy(void* dst, const void* src, size_t num)
 	return dst;
 }
 
-void* memmove(void* dst, const void* src, size_t num)
+ASMCALL void* memmove(void* dst, const void* src, size_t num)
 {
 	uint8_t* u8Dst = reinterpret_cast<uint8_t*>(dst);
 	const uint8_t* u8Src = reinterpret_cast<const uint8_t*>(src);
@@ -167,7 +167,7 @@ void* memmove(void* dst, const void* src, size_t num)
 	return dst;
 }
 
-size_t strlen(const char* str)
+ASMCALL size_t strlen(const char* str)
 {
 	size_t len = 0;
 	while(*str)
@@ -179,7 +179,7 @@ size_t strlen(const char* str)
 	return len;
 }
 
-int strcmp(const char* str1, const char* str2)
+ASMCALL int strcmp(const char* str1, const char* str2)
 {
 	while(*str1 && *str1 == *str2)
 	{
@@ -190,7 +190,7 @@ int strcmp(const char* str1, const char* str2)
 	return static_cast<unsigned char>(*str1) - static_cast<unsigned char>(*str2);
 }
 
-char* strcpy(char* dst, const char* src)
+ASMCALL char* strcpy(char* dst, const char* src)
 {
 	char* res = dst;
 
@@ -199,7 +199,7 @@ char* strcpy(char* dst, const char* src)
 	return res;
 }
 
-char* strncpy(char* dst, const char* src, size_t n)
+ASMCALL char* strncpy(char* dst, const char* src, size_t n)
 {
 	char* res = dst;
 
@@ -217,7 +217,7 @@ char* strncpy(char* dst, const char* src, size_t n)
 	return res;
 }
 
-size_t wcslen(const wchar_t* wstr)
+ASMCALL size_t wcslen(const wchar_t* wstr)
 {
 	size_t len = 0;
 	while(*wstr)

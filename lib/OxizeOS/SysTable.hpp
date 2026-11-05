@@ -2,15 +2,10 @@
 
 #pragma once
 
-// |||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||| // 
-// |----------------------------------------------------------------------------------------------------------------------------------| //
-// | OxizeOS Kernel Implementation                                                                                                    | //
-// | SysTable: contains various enums and structures for the System Table provided by the Boot Manager and used by the OxizeOS Kernel | //
-// |----------------------------------------------------------------------------------------------------------------------------------| //
-// |||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||| //
-
 #include <stdint.h>
 #include <stddef.h>
+
+#include <PagingTables.hpp>
 
 enum MemoryRegionType : uint8_t
 {
@@ -59,15 +54,12 @@ struct GOPFramebuffer
 
 struct KernelMemoryLayout
 {
-	uintptr_t PageTableAddr;
-	size_t PageTablePageCount;
 	uintptr_t StackAddr;
 	size_t StackPageCount;
 	uintptr_t SysKrnl64PhysAddr;
 	uintptr_t SysKrnl64LoadSize;
 	size_t KrnlMemRegionSize;
 	uintptr_t regionStartPhys;
-	uintptr_t NextPageTableFreePtr;
 	uintptr_t PhysAllocBitmapAddr;
 	size_t PhysAllocBitmapPages;
 	uintptr_t SMPThreadBringupPageAddr;
@@ -101,6 +93,7 @@ struct SystemTable
 	uintptr_t SMBIOS_PTR;
 	uint8_t SMBIOS_VersionMajor;
 	uint8_t SMBIOS_VersionMinor;
+	PageTableBlock* rootPTBlock;
 	GOPFramebuffer fb;
 	KernelMemoryLayout memLayout;
 	uint64_t usableRAMPages;

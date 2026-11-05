@@ -128,7 +128,7 @@ bool AHCI::Initialize(AHCIDevice* device)
 
 		volatile AHCI_PRDTEntry* entry0 = &cmdTable->PRDT[0];
 
-		uintptr_t dataOutPhys = paging->GetPhys(reinterpret_cast<uintptr_t>(desc->IdentifyBuffer));
+		uintptr_t dataOutPhys = paging->GetPhysAddr(reinterpret_cast<uintptr_t>(desc->IdentifyBuffer));
 
 		entry0->DataBaseAddress = (uint32_t)(dataOutPhys & 0xFFFFFFFF);
 		entry0->DataBaseAddressUpper = (uint32_t)(dataOutPhys >> 32);
@@ -263,7 +263,7 @@ bool AHCI::InitializePorts(AHCIDevice* device)
 
 		desc.FISReceiveBufferSize = PAGE_SIZE;
 
-		uintptr_t CLBPhys = paging->GetPhys(reinterpret_cast<uintptr_t>(desc.CLB)), FBPhys = paging->GetPhys(reinterpret_cast<uintptr_t>(desc.FISReceiveBuffer));
+		uintptr_t CLBPhys = paging->GetPhysAddr(reinterpret_cast<uintptr_t>(desc.CLB)), FBPhys = paging->GetPhysAddr(reinterpret_cast<uintptr_t>(desc.FISReceiveBuffer));
 
 		port->PxCLB = static_cast<uint32_t>(CLBPhys);
 		port->PxCLBU = static_cast<uint32_t>(CLBPhys >> 32);
@@ -293,7 +293,7 @@ bool AHCI::InitializePorts(AHCIDevice* device)
 		for(uint8_t j = 0; j < 32; j++)
 		{
 			volatile AHCI_HBACommandHeader* header = &desc.CLB[j];
-			uintptr_t commandTablesPhys = paging->GetPhys(reinterpret_cast<uintptr_t>(desc.commandTables[j]));
+			uintptr_t commandTablesPhys = paging->GetPhysAddr(reinterpret_cast<uintptr_t>(desc.commandTables[j]));
 			header->CommandTableBase = static_cast<uint32_t>(commandTablesPhys);
 			header->CommandTableBaseUpper = static_cast<uint32_t>(commandTablesPhys >> 32);
 		}
@@ -366,7 +366,7 @@ bool AHCI::ReadSectors(AHCIDiskDevice* device, uint64_t lba, size_t count, void*
 
 		volatile AHCI_PRDTEntry* entries = cmdTable->PRDT;
 
-		uintptr_t dataOutPhys = paging->GetPhys(reinterpret_cast<uintptr_t>(bufferOut));
+		uintptr_t dataOutPhys = paging->GetPhysAddr(reinterpret_cast<uintptr_t>(bufferOut));
 
 		entries[0].DataBaseAddress = (uint32_t)(dataOutPhys & 0xFFFFFFFF);
 		entries[0].DataBaseAddressUpper = (uint32_t)(dataOutPhys >> 32);

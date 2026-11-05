@@ -31,7 +31,7 @@ KRNL_STATUS HeapAlloc::Initialize(Heap_HeapAllocDesc* desc)
 
 	heapBlocks = BLOCK_COUNT(INITIAL_HEAP_SIZE);
 
-	KRNL_STATUS physAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(heapBlocks, heapVirtBase, PTE_PRESENT | PTE_RW);
+	KRNL_STATUS physAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(heapBlocks, heapVirtBase, PAGE_SIZE_4K, PTE_PRESENT | PTE_RW);
 
 	if(KRNL_ERROR(physAllocRes))
 	{
@@ -166,14 +166,14 @@ KRNL_STATUS HeapAlloc::ExpandHeap()
 
 	if(newHeapSizeBlocks > HEAP_RESERVE_BLOCKS) return KRNL_OUT_OF_MEMORY;
 
-	KRNL_STATUS physAllocRes = desc.physAlloc->AllocSparseBlocksToContiguousVirtualRange(heapBlocks, heapVirtBase + heapBlocks * BLOCK_SIZE, PTE_PRESENT | PTE_RW);
+	KRNL_STATUS physAllocRes = desc.physAlloc->AllocSparseBlocksToContiguousVirtualRange(heapBlocks, heapVirtBase + heapBlocks * BLOCK_SIZE, PAGE_SIZE_4K, PTE_PRESENT | PTE_RW);
 	if(physAllocRes != KRNL_SUCCESS)
 	{
 		printf("[SYSKRNL64] [HEAP ALLOC] [ERROR]: Failed to allocate extra blocks for the heap\r\n");
 		return physAllocRes;
 	}
 
-	// Add an extra header, or modify the last header if it marks free space, to mark the new free space
+	// Add an extra header, or modify the last header if it marks free space, to mark the new free space	
 
 	if(!(lastHeader->flags & HEAP_FLAG_USED))
 	{

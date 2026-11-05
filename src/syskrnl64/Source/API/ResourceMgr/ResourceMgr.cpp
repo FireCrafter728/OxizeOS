@@ -156,7 +156,7 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 				desc.type = currentType;
 				desc.resourceID = currentID;
 				desc.resourceName = currentName;
-				desc.dataPtr = reinterpret_cast<void*>(dataEntry->offsetToData + krnl::paging->GetKrnlStructVirt(System->memLayout.SysKrnl64PhysAddr));
+				desc.dataPtr = reinterpret_cast<void*>(dataEntry->offsetToData + krnl::paging->GetVirtAddr(System->memLayout.SysKrnl64PhysAddr));
 				desc.dataSize = dataEntry->size;
 				resources.push_back(desc);
 

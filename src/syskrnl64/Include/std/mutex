@@ -3,6 +3,8 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
+#include <utility>
 
 // Include the correct architecture mutex implementation header
 
@@ -68,4 +70,106 @@ namespace std
 	private:
 		_M& mutexRef;
 	};
+
+	struct defer_lock_t
+	{
+		explicit defer_lock_t() = default;
+	};
+
+	struct try_to_lock_t
+	{
+		explicit try_to_lock_t() = default;
+	};
+
+	struct adopt_lock_t
+	{
+		explicit adopt_lock_t() = default;
+	};
+
+	inline constexpr defer_lock_t defer_lock = defer_lock_t();
+	inline constexpr try_to_lock_t try_to_lock = try_to_lock_t();
+	inline constexpr adopt_lock_t adopt_lock = adopt_lock_t();
+
+	template <typename _M>
+	class unique_lock
+	{
+	public:
+		unique_lock() : _mutex(nullptr), _owns(false) {}
+
+		explicit unique_lock(_M& _m) : _mutex(addressof(_m)), _owns(true) {_mutex->lock();}
+
+		unique_lock(_M& _m, defer_lock_t) noexcept : _mutex(std::addressof(_m)), _owns(false) {}
+		unique_lock(_M& _m, try_to_lock_t) : _mutex(std::addressof(_m)), _owns(_m.try_lock()) {}
+		unique_lock(_M& _m, adopt_lock_t) : _mutex(std::addressof(_m)), _owns(true) {}
+
+		~unique_lock()
+		{
+			if(_owns) _mutex->unlock();
+		}
+
+		unique_lock(unique_lock const&) = delete;
+		unique_lock& operator=(unique_lock const&) = delete;
+
+		unique_lock(unique_lock&& _u) noexcept : _mutex(_u._mutex), _owns(_u._owns)
+		{
+			_u._mutex = nullptr;
+			_u._owns = false;
+		}
+
+		unique_lock& operator=(unique_lock&& _u) noexcept
+		{
+			if(this != std::addressof(_u)) unique_lock(std::move(_u)).swap(*this);
+			return *this;
+		}
+
+		void lock()
+		{
+			if(_mutex == nullptr) return;
+			if(_owns) return;
+			_mutex->lock();
+			_owns = true;
+		}
+
+		bool try_lock()
+		{
+			if(_mutex == nullptr) return false;
+			if(_owns) return false;
+			_owns = _mutex->try_lock();
+			return _owns;
+		}
+
+		void unlock()
+		{
+			if(!_owns) return;
+			_mutex->unlock();
+			_owns = false;
+		}
+
+		void swap(unique_lock& _u) noexcept
+		{
+			std::swap(_mutex, _u._mutex);
+			std::swap(_owns, _u._owns);
+		}
+
+		_M* release() noexcept
+		{
+			_M* _m = _mutex;
+			_mutex = nullptr;
+			_owns = false;
+			return _m;
+		}
+
+		inline bool owns_lock() const noexcept { return _owns; }
+		explicit operator bool() const noexcept { return _owns; }
+		_M* mutex() const noexcept { return _mutex; }
+	private:
+		_M* _mutex;
+		bool _owns;
+	};
+
+	template<typename _M>
+	inline void swap(unique_lock<_M>& left, unique_lock<_M>& right) noexcept
+	{
+		left.swap(right);
+	}
 }

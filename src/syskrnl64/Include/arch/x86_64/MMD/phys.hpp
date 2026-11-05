@@ -4,6 +4,7 @@
 
 #include <main/defs.hpp>
 #include <SysTable.hpp>
+#include <PagingTables.hpp>
 
 #include <expected>
 #include <mutex>
@@ -30,9 +31,13 @@ namespace krnl
 		PhysAlloc& operator=(PhysAlloc&&) = delete;
 
 		KRNL_STATUS Initialize(SystemTable* System);
-		std::expected<uintptr_t, KRNL_STATUS> AllocContiguousBlocks(size_t blockCount);
-		KRNL_STATUS AllocSparseBlocksToContiguousVirtualRange(size_t blockCount, uintptr_t virt, uint64_t pageFlags);
+		std::expected<uintptr_t, KRNL_STATUS> AllocContiguousBlocks(size_t blockCount, bool unlockMutex = false);
+		KRNL_STATUS AllocSparseBlocksToContiguousVirtualRange(size_t blockCount, uintptr_t virt, PT_PageSize pageSize, uint64_t pageFlags);
 		bool FreeBlocks(void* base, size_t blockCount);
+
+		uint64_t GetFreeBlockCount();
+		uint64_t GetUsedBlockCount();
+		uint64_t GetTotalBlockCount();
 	private:
 		uint8_t* bitmap;
 		size_t bitmapPageCount;

@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <stddef.h>
+
 namespace std
 {
 	// ----------------- //
@@ -49,18 +51,58 @@ namespace std
 	template<typename A, typename B>
 	inline constexpr bool is_same_v = is_same<A, B>::value;
 
+	// ------------------------------- //
+	// ADD_ LVALUE / RVALUE _REFERENCE //
+	// ------------------------------- //
+
+	namespace detail
+	{
+		template<typename T>
+		struct type_identity {using type = T;};
+
+		template<typename T>
+		auto try_add_lvalue_reference(int) -> type_identity<T&>;
+		template<typename T>
+		auto try_add_lvalue_reference(...) -> type_identity<T>;
+
+		template<typename T>
+		auto try_add_rvalue_reference(int) -> type_identity<T&&>;
+		template<typename T>
+		auto try_add_rvalue_reference(...) -> type_identity<T>;
+	}
+
+	template<typename T>
+	struct add_lvalue_reference : decltype(detail::try_add_lvalue_reference<T>(0)) {};
+
+	template<typename T>
+	struct add_rvalue_reference : decltype(detail::try_add_rvalue_reference<T>(0)) {};
+
 	// ------------------------ //
 	// IS_NOTHROW_CONSTRUCTIBLE //
 	// ------------------------ //
 
 	template<typename T, typename... _Args>
-	struct is_nothrow_constructible 
-	{
-		static constexpr bool value = noexcept(T(static_cast<_Args&&>(*(_Args*)nullptr)...));
-	};
+	struct is_nothrow_constructible : integral_constant<bool, __is_nothrow_constructible(T, _Args...)> {};
 	
 	template<typename T, typename... _Args>
 	inline constexpr bool is_nothrow_constructible_v = is_nothrow_constructible<T, _Args...>::value;
+
+	// --------------------- //
+	// IS_NOTHROW_ASSIGNABLE //
+	// --------------------- //
+
+	template<typename T, typename U>
+	struct is_nothrow_assignable : std::integral_constant<bool, __is_nothrow_assignable(T, U)> {};
+
+	// -------------------------- //
+	// IS_NOTHROW_MOVE_ASSIGNABLE //
+	// -------------------------- //
+
+	template<typename T>
+	struct is_nothrow_move_assignable : std::is_nothrow_assignable<typename std::add_lvalue_reference<T>::type, typename std::add_rvalue_reference<T>::type> {};
+
+	template<typename T>
+	constexpr bool is_nothrow_move_assignable_v = is_nothrow_move_assignable<T>::value;
 
 	// --------------------- //
 	// IS_COPY_CONSTRUCTIBLE //
@@ -129,4 +171,173 @@ namespace std
 
 	template<typename T>
 	inline constexpr bool is_trivially_destructible_v = is_trivially_destructible<T>::value;
+
+	// --------- //
+	// ENABLE_IF //
+	// --------- //
+
+	template<bool B, typename T = void>
+	struct enable_if {};
+
+	template<typename T>
+	struct enable_if<true, T> {typedef T type;};
+
+	// ----------- //
+	// IS_INTEGRAL //
+	// ----------- //
+
+	template<typename T>
+	struct is_integral : std::bool_constant<requires(T t, T* p, void (*f)(T))
+	{
+		reinterpret_cast<T>(t);
+		f(0);
+		p + t;
+	}> {};
+
+	// ---------------------------- //
+	// REMOVE_CONST / VOLATILE / CV //
+	// ---------------------------- //
+
+	template<typename T>
+	struct remove_cv {typedef T type;};
+	
+	template<typename T>
+	struct remove_cv<const T> {typedef T type;};
+
+	template<typename T>
+	struct remove_cv<volatile T> {typedef T type;};
+
+	template<typename T>
+	struct remove_cv<const volatile T> {typedef T type;};
+
+	template<typename T>
+	using remove_cv_t = typename remove_cv<T>::type;
+
+	template<typename T>
+	struct remove_const {typedef T type;};
+
+	template<typename T>
+	struct remove_const<const T> {typedef T type;};
+
+	template<typename T>
+	using remove_const_t = typename remove_const<T>::type;
+
+	template<typename T>
+	struct remove_volatile {typedef T type;};
+
+	template<typename T>
+	struct remove_volatile<volatile T> {typedef T type;};
+
+	template<typename T>
+	using remove_volatile_t = typename remove_volatile<T>::type;
+
+	// ----------------- //
+	// IS_FLOATING_POINT //
+	// ----------------- //
+
+	template<typename T>
+	struct is_floating_point : std::integral_constant<bool, std::is_same<float, typename std::remove_cv<T>::type>::value || std::is_same<double, typename std::remove_cv<T>::type>::value || std::is_same<long double, typename std::remove_cv<T>::type>::value> {};
+
+	// ------------- //
+	// IS_ARITHMETIC //
+	// ------------- //
+
+	template<typename T>
+	struct is_arithmetic : std::integral_constant<bool, std::is_integral<T>::value || std::is_floating_point<T>::value> {};
+
+	// ------- //
+	// IS_ENUM //
+	// ------- //
+
+	template<typename T>
+	struct is_enum { static constexpr bool value = __is_enum(T); };
+
+	// -------- //
+	// IS_UNION //
+	// -------- //
+
+	template<typename T>
+	struct is_union : std::integral_constant<bool, __is_union(T)> {};
+
+	// -------- //
+	// IS_CLASS //
+	// -------- //
+
+	namespace detail
+	{
+		template<typename T>
+		std::integral_constant<bool, !std::is_union<T>::value> test(int T::*);
+
+		template<typename>
+		std::false_type test(...);
+	}
+
+	template<typename T>
+	struct is_class : decltype(detail::test<T>(nullptr)) {};
+
+	// ---------- //
+	// IS_POINTER //
+	// ---------- //
+
+	template<typename T>
+	struct is_pointer : std::false_type {};
+
+	template<typename T>
+	struct is_pointer<T*> : std::true_type {};
+
+	template<typename T>
+	struct is_pointer<T* const> : std::true_type {};
+
+	template<typename T>
+	struct is_pointer<T* volatile> : std::true_type {};
+
+	template<typename T>
+	struct is_pointer<T* const volatile> : std::true_type {};
+
+	// ----------------- //
+	// IS_MEMBER_POINTER //
+	// ----------------- //
+
+	template<typename T>
+	struct is_member_pointer_helper : std::false_type {};
+
+	template<typename T, typename U>
+	struct is_member_pointer_helper<T U::*> : std::true_type {};
+
+	template<typename T>
+	struct is_member_pointer : is_member_pointer_helper<typename std::remove_cv<T>::type> {};
+
+	// --------------- //
+	// IS_NULL_POINTER //
+	// --------------- //
+
+	template<typename T>
+	struct is_null_pointer : std::is_same<std::nullptr_t, std::remove_cv_t<T>> {};
+
+	// --------- //
+	// IS_SCALAR //
+	// --------- //
+
+	template<typename T>
+	struct is_scalar : std::integral_constant<bool, std::is_arithmetic<T>::value || std::is_enum<T>::value || std::is_pointer<T>::value || std::is_member_pointer<T>::value ||std::is_null_pointer<T>::value> {};
+
+	// -------- //
+	// IS_ARRAY //
+	// -------- //
+
+	template<typename T>
+	struct is_array : std::false_type {};
+
+	template<typename T>
+	struct is_array<T[]> : std::true_type {};
+
+	template<typename T, std::size_t N>
+	struct is_array<T[N]> : std::true_type {};
+
+	// --------- //
+	// IS_OBJECT //
+	// --------- //
+
+	template<typename T>
+	struct is_object : std::integral_constant<bool, std::is_scalar<T>::value || std::is_array<T>::value || std::is_union<T>::value || std::is_class<T>::value> {};
 }

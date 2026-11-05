@@ -33,6 +33,7 @@ dir:
 	mkdir -p $(OBJ)/tools/fat32
 	mkdir -p $(OBJ)/tools/image
 	mkdir -p $(OBJ)/tools/gpt
+	mkdir -p $(OBJ)/tests/physalloc
 
 clean:
 	rm -rf $(OUTPUT)

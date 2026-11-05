@@ -1,0 +1,6 @@
+#!/bin/bash
+
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+make clean -s
+make -j$(nproc) -s

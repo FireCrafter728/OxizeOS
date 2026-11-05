@@ -38,15 +38,21 @@ namespace krnl
 
 		// Bit 6: Execute allowed? 0: allowed, 1: not allowed
 		VA_NODE_FLAG_NO_EXECUTE_ACCESS = (1ULL << 6),
+
+		// Bit 7: Large Page block? 0: no(4K Block), 1: yes(2MiB or 1GiB block, look at bit 8)
+		VA_NODE_FLAG_LARGE_PAGE_BLOCK = (1ULL << 7),
+
+		// Bit 8: Is the large page size 1GiB or 2MiB? 0: 2MiB, 1: 1GiB
+		VA_NODE_FLAG_LARGE_PAGE_SIZE_1G = (1ULL << 8),
 		
-		// Bit 7: Is it an expansion table region desc? 0: no, 1: yes
-		VA_NODE_FLAG_EXPANSION_TABLE = (1ULL << 7),
+		// Bit 9: Is it an expansion table region desc? 0: no, 1: yes
+		VA_NODE_FLAG_EXPANSION_TABLE = (1ULL << 9),
 
-		// Bit 8: Is it a fence region(special region that forces #PF to protect from memory corruption)? 0: no, 1: yes
-		VA_NODE_FLAG_FENCE = (1ULL << 8),
+		// Bit 10: Is it a fence region(special region that forces #PF to protect from memory corruption)? 0: no, 1: yes
+		VA_NODE_FLAG_FENCE = (1ULL << 10),
 
-		// Bit 9(allocator-managed, not specified by higher levels): RB Color? 0: black, 1: red
-		VA_NODE_FLAG_RB_COLOR_RED = (1ULL << 9),
+		// Bit 11(allocator-managed, not specified by higher levels): RB Color? 0: black, 1: red
+		VA_NODE_FLAG_RB_COLOR_RED = (1ULL << 11),
 	};
 	
 	struct PACK VA_Node
@@ -90,11 +96,11 @@ namespace krnl
 	public:
 		VirtAlloc() = default;
 		KRNL_STATUS Initialize(VA_VirtAllocDesc* desc);
-		std::expected<void*, KRNL_STATUS> AllocateBlocks(size_t blockCount, uint64_t flags);
+		std::expected<void*, KRNL_STATUS> AllocateBlocks(size_t blockCount, uint64_t flags, bool unlockMutex = false);
 		KRNL_STATUS FreeBlocks(void* base);
 	private:
 		KRNL_STATUS InsertNode(uintptr_t base, size_t totalBlocks, uint64_t flags, bool skipTresholdCheck = false);
-		std::expected<uintptr_t, KRNL_STATUS> FindFreeVirtualMemory(size_t blockCount, bool user = false);
+		std::expected<uintptr_t, KRNL_STATUS> FindFreeVirtualMemory(size_t blockCount, PT_PageSize pageSize, bool user = false);
 		void SetupInitialFreeList(VA_TableEntry* tableEntry);
 		inline bool IsRed(VA_Node* node) { return node && (node->flags & VA_NODE_FLAG_RB_COLOR_RED);}
 		inline bool IsBlack(VA_Node* node) { return !node || !(node->flags & VA_NODE_FLAG_RB_COLOR_RED);}
@@ -106,6 +112,8 @@ namespace krnl
 		void FixDelete(VA_Node* x);
 		void LeftRotate(VA_Node* x);
 		void RightRotate(VA_Node* y);
+
+		inline PT_PageSize GetPageSizeFromFlags(uint64_t flags) { return (flags & VA_NODE_FLAG_LARGE_PAGE_BLOCK) ? ((flags & VA_NODE_FLAG_LARGE_PAGE_SIZE_1G) ? PAGE_SIZE_1G : PAGE_SIZE_2M) : PAGE_SIZE_4K; }
 
 		VA_VirtAllocDesc desc;
 		VA_TableEntry* tableArray;

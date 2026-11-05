@@ -4,6 +4,7 @@
 
 #include <defs.hpp>
 #include <SysTable.hpp>
+#include <PagingTables.hpp>
 
 namespace BootMgr
 {

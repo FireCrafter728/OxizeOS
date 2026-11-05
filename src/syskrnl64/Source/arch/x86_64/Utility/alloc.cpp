@@ -26,7 +26,7 @@ uintptr_t krnl::AllocateStack(size_t stackSizeBytes, const std::string& stackDes
 		return 0;
 	}
 
-	KRNL_STATUS stackPhysAllocRes = physAlloc->AllocSparseBlocksToContiguousVirtualRange(stackBlocks, reinterpret_cast<uintptr_t>(stackAllocRes.value()) + BLOCK_SIZE, PTE_PRESENT | PTE_RW);
+	KRNL_STATUS stackPhysAllocRes = physAlloc->AllocSparseBlocksToContiguousVirtualRange(stackBlocks, reinterpret_cast<uintptr_t>(stackAllocRes.value()) + BLOCK_SIZE, PAGE_SIZE_4K, PTE_PRESENT | PTE_RW);
 	if(stackPhysAllocRes != KRNL_SUCCESS)
 	{
 		printf("[SYSKRNL64] %s[ERROR]: Failed to allocate physical memory for the %s of size 0x%llX, error: %lu\r\n", subClassStr.c_str(), stackDesc.c_str(), stackSizeBytes, stackPhysAllocRes);

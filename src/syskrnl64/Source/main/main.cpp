@@ -38,6 +38,7 @@
 
 #include <queue>
 #include <string>
+#include <memory>
 
 const uint16_t GDT_64BIT_RING0_CODESEG = 0x08;
 const uint16_t GDT_64BIT_RING0_DATASEG = 0x10;
@@ -65,11 +66,16 @@ static krnl::HeapAlloc s_heapAlloc;
 
 static krnl::LPData s_lpData;
 static krnl::LPSpecificData s_bspData;
+static krnl::LCPU s_lcpu;
 
 static krnl::GDT s_gdt;
 static krnl::IDT s_idt;
 static krnl::ISR s_isr;
 static krnl::TSS s_tss;
+
+// ptrs
+
+std::shared_ptr<API::Time> time;
 
 static krnl::GDT_Entry s_gdtEntries[TOTAL_GDT_ENTRIES] = {	
 	// NULL Entry, offset 0x00
@@ -99,6 +105,8 @@ extern "C" uint64_t kernel_bootstrap(SystemTable* System)
 	
 	DisableInterrupts();
 
+	KRNL_STATUS status;
+
 	// ---------- //
 	// Setup MSRs //
 	// ---------- //
@@ -113,7 +121,13 @@ extern "C" uint64_t kernel_bootstrap(SystemTable* System)
 	// Setup paging & MMD drivers //
 	// -------------------------- //
 
-	s_paging.Initialize(System);
+	status = s_paging.Initialize(System);
+	if(KRNL_ERROR(status))
+	{
+		printf("[SYSKRNL64] [ERROR]: Failed to initialize the paging driver, error code: 0x%lX\r\n", status);
+		HaltSystem();
+	}
+
 	krnl::paging = &s_paging;
 
 	// ----------------------- //
@@ -122,10 +136,10 @@ extern "C" uint64_t kernel_bootstrap(SystemTable* System)
 
 	// Setup physical bitmap allocator
 
-	KRNL_STATUS res = s_physAlloc.Initialize(System);
-	if(KRNL_ERROR(res))
+	status = s_physAlloc.Initialize(System);
+	if(KRNL_ERROR(status))
 	{
-		printf("[SYSKRNL64] [ERROR]: Failed to initialize Physical allocator, error code: %lu\r\n", res);
+		printf("[SYSKRNL64] [ERROR]: Failed to initialize Physical allocator, error code: 0x%lX\r\n", status);
 		HaltSystem();
 	}
 	krnl::physAlloc = &s_physAlloc;
@@ -135,10 +149,10 @@ extern "C" uint64_t kernel_bootstrap(SystemTable* System)
 	krnl::VA_VirtAllocDesc virtAllocDesc = {};
 	virtAllocDesc.physAlloc = &s_physAlloc;
 	virtAllocDesc.System = System;
-	res = s_virtAlloc.Initialize(&virtAllocDesc);
-	if(KRNL_ERROR(res))
+	status = s_virtAlloc.Initialize(&virtAllocDesc);
+	if(KRNL_ERROR(status))
 	{
-		printf("[SYSKRNL64] [ERROR]: Failed to initialize Virtual allocator, error code: %lu\r\n", res);
+		printf("[SYSKRNL64] [ERROR]: Failed to initialize Virtual allocator, error code: 0x%lX\r\n", status);
 		HaltSystem();
 	}
 	krnl::virtAlloc = &s_virtAlloc;
@@ -148,13 +162,24 @@ extern "C" uint64_t kernel_bootstrap(SystemTable* System)
 	krnl::Heap_HeapAllocDesc heapAllocDesc = {};
 	heapAllocDesc.physAlloc = &s_physAlloc;
 	heapAllocDesc.virtAlloc = &s_virtAlloc;
-	res = s_heapAlloc.Initialize(&heapAllocDesc);
-	if(KRNL_ERROR(res))
+	status = s_heapAlloc.Initialize(&heapAllocDesc);
+	if(KRNL_ERROR(status))
 	{
-		printf("[SYSKRNL64] [ERROR]: Failed to initialize Kernel heap allocator, error code: %lu\r\n", res);
+		printf("[SYSKRNL64] [ERROR]: Failed to initialize Kernel heap allocator, error code: 0x%lX\r\n", status);
 		HaltSystem();
 	}
 	krnl::heapAlloc = &s_heapAlloc;
+
+	// -------------------------------------------------- //
+	// Specify the memory allocators to the paging driver //
+	// -------------------------------------------------- //
+
+	status = s_paging.SetMemoryAllocators(&s_physAlloc, &s_virtAlloc);
+	if(KRNL_ERROR(status))
+	{
+		printf("[SYSKRNL64] [ERROR]: Failed to specify the physical and virtual memory allocators to the paging driver, error code: 0x%lX", status);
+		HaltSystem();
+	}
 
 	// ----------------------- //
 	// Setup BSP Specific data //
@@ -200,6 +225,8 @@ extern "C" uint64_t kernel_bootstrap(SystemTable* System)
 
 extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 {
+	KRNL_STATUS status;
+
 	// --------------------- //
 	// Initialize Handle Mgr //
 	// --------------------- //
@@ -215,7 +242,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 		printf("[SYSKRNL64] [ERROR]: Failed to allocate memory for the GOP Framebuffer\r\n");
 		HaltSystem();
 	}
-	s_paging.MapArea(System->fb.fbBase, reinterpret_cast<uintptr_t>(fbAllocRes.value()), BLOCK_COUNT(framebufferSize), PTE_PRESENT | PTE_RW | PTE_PCD | PTE_NX);
+	s_paging.MapArea(System->fb.fbBase, reinterpret_cast<uintptr_t>(fbAllocRes.value()), BLOCK_COUNT(framebufferSize), krnl::PTE_PRESENT | krnl::PTE_RW | krnl::PTE_PCD | krnl::PTE_NX);
 	uint8_t* framebuffer = reinterpret_cast<uint8_t*>(fbAllocRes.value());
 
 	for(size_t y = 0; y < System->fb.currentResolution.resHeight; y++)
@@ -230,7 +257,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// ------------------------------- //
 
 	API::ResourceMgr resourceMgr;
-	KRNL_STATUS status = resourceMgr.Initialize(System);
+	status = resourceMgr.Initialize(System);
 	if(KRNL_ERROR(status))
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize resource manager, error code: 0x%lX\r\n", status);
@@ -289,7 +316,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 
 	// Log kernel load addresses and load size
 
-	printf("[SYSKRNL64] [INFO]: SysKrnl64 Physical load address: 0x%llX, SysKrnl64 Virtual load address: 0x%llX, SysKrnl64 load size: 0x%llX\r\n", System->memLayout.SysKrnl64PhysAddr, s_paging.GetKrnlStructVirt(System->memLayout.SysKrnl64PhysAddr), System->memLayout.SysKrnl64LoadSize);
+	printf("[SYSKRNL64] [INFO]: SysKrnl64 Physical load address: 0x%llX, SysKrnl64 Virtual load address: 0x%llX, SysKrnl64 load size: 0x%llX\r\n", System->memLayout.SysKrnl64PhysAddr, s_paging.GetVirtAddr(System->memLayout.SysKrnl64PhysAddr), System->memLayout.SysKrnl64LoadSize);
 
 	// Log GOP Framebuffer info
 
@@ -450,8 +477,8 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup Time //
 	// ---------- //
 
-	API::Time time;
-	status = time.Initialize(&timer);
+	time = std::make_shared<API::Time>();
+	status = time->Initialize(&timer);
 	if(KRNL_ERROR(status))
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize time formatter, status: 0x%lX\r\n", status);
@@ -460,7 +487,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 
 	// Log System Time
 
-	API::TimeDate timeDate = time.GetTimeDate();
+	API::TimeDate timeDate = time->GetTimeDate();
 
 	printf("[SYSKRNL64] [INFO]: Current System Time(UTC): YYYY-MM-DD HH:MM:SS.NS %u-%u-%u %u:%u:%u.%lu\r\n", timeDate.date.year, timeDate.date.month, timeDate.date.day, timeDate.time.hour, timeDate.time.minute, timeDate.time.second, timeDate.time.nanosecond);
 
@@ -468,7 +495,6 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup LCPU //
 	// ---------- //
 
-	krnl::LCPU lcpu;
 	krnl::LCPU_InitDesc lcpuInitDesc = {};
 	lcpuInitDesc.apic = &apic;
 	lcpuInitDesc.timer = &timer;
@@ -477,14 +503,27 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	lcpuInitDesc.idt = &s_idt;
 	lcpuInitDesc.isr = &s_isr;
 
-	status = lcpu.Initialize(&lcpuInitDesc);
+	status = s_lcpu.Initialize(&lcpuInitDesc);
 	if(KRNL_ERROR(status))
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize LCPU\r\n");
 		HaltSystem();
 	}
 
-	// Setup the BSP Initial event
+	// -------------------------------------------- //
+	// Set the LCPU and LPData to the paging driver //
+	// -------------------------------------------- //
+
+	status = s_paging.SetLCPU_LPData(&s_lcpu, &s_lpData);
+	if(KRNL_ERROR(status))
+	{
+		printf("[SYSKRNL64] [ERROR]: Failed to set the LCPU and LPData to the paging driver, status: 0x%lX\r\n", status);
+		HaltSystem();
+	}
+
+	// --------------------------- //
+	// Setup the BSP Initial event //
+	// --------------------------- //
 
 	uint64_t initialEventData[] = {
 		reinterpret_cast<uint64_t>(InitializeTaskScheduler),
@@ -498,13 +537,13 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	initialEventInfo.eventData = initialEventData;
 	initialEventInfo.eventDataLength = sizeof(initialEventData);
 	
-	auto ieCreateRes = lcpu.CreateEvent(&initialEventInfo);
+	auto ieCreateRes = s_lcpu.CreateEvent(&initialEventInfo);
 	if(!ieCreateRes)
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to create an initial BSP Event, error: 0x%lX\r\n", ieCreateRes.error());
 		HaltSystem();
 	}
-	status = lcpu.EnterEventHandler(ieCreateRes.value(), System);
+	status = s_lcpu.EnterEventHandler(ieCreateRes.value(), System);
 	printf("[SYSKRNL64] [ERROR]: Failed to enter the BSP Event handler, error: 0x%lX\r\n", status);
 	HaltSystem();
 
@@ -540,8 +579,39 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// HaltSystem();
 }
 
+void LogMemoryUsageStats()
+{
+	struct FIXED
+	{
+		uint64_t value, fraction;
+	};
+
+	FIXED freeMB, usedMB, totalMB;
+
+	uint64_t freeBytes = s_physAlloc.GetFreeBlockCount() * BLOCK_SIZE;
+	uint64_t usedBytes = s_physAlloc.GetUsedBlockCount() * BLOCK_SIZE;
+	uint64_t totalBytes = s_physAlloc.GetTotalBlockCount() * BLOCK_SIZE;
+
+	freeMB.value = freeBytes / MEBIBYTE;
+	freeMB.fraction = ((freeBytes % MEBIBYTE) * 1000000) / MEBIBYTE;
+	usedMB.value = usedBytes / MEBIBYTE;
+	usedMB.fraction = ((usedBytes % MEBIBYTE) * 1000000) / MEBIBYTE;
+	totalMB.value = totalBytes / MEBIBYTE;
+	totalMB.fraction = ((totalBytes % MEBIBYTE) * 1000000) / MEBIBYTE;
+
+	printf("[SYSKRNL64] [INFO]: Physical memory usage status:\r\n");
+	printf("\tFree memory in MB: %llu.%llu(0x%llX bytes)\r\n", freeMB.value, freeMB.fraction, freeBytes);
+	printf("\tUsed memory in MB: %llu.%llu(0x%llX bytes)\r\n", usedMB.value, usedMB.fraction, usedBytes);
+	printf("\tTotal memory in MB: %llu.%llu(0x%llX bytes)\r\n", totalMB.value, totalMB.fraction, totalBytes);
+	printf("[SYSKRNL64] [INFO]: Physical memory usage stats end.\r\n");
+}
+
 KRNL_STATUS InitializeTaskScheduler(krnl::LPID lpId, SystemTable* System, void* returnBuffer, uint64_t parameter1, uint64_t parameter2)
 {
-	printf("[SYSKRNL64] [INFO]: InitializeTaskScheduler was called with lpId 0x%lX, SystemTable ptr 0x%p, return buffer ptr 0x%p, parameter 1 0x%llX, parameter 2 0x%llX\r\n", lpId, System, returnBuffer, parameter1, parameter2);
+	printf("[SYSKRNL64] [INFO]: InitializeTaskScheduler was called with lpId 0x%lu, SystemTable ptr %p, return buffer ptr %p, parameter 1 0x%llX, parameter 2 0x%llX\r\n", lpId, System, returnBuffer, parameter1, parameter2);
+
+	LogMemoryUsageStats();
+
 	HaltSystem();
+	return KRNL_SUCCESS;
 }

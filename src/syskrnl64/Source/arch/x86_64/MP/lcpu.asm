@@ -22,6 +22,8 @@ struc LPStartupHeaders
 	.StatusCode: resw 1
 endstruc
 
+align 4096 ; MAKE SURE THIS TRAMPOLINE FUNCTION STARTS AT A NEW PAGE, OTHERWISE STUFF WILL BREAK
+
 global LPStartupFuncStart
 LPStartupFuncStart:
 

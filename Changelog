@@ -164,8 +164,31 @@ updated it to use the new **GPT** formatting tool instead of gdisk
 - `<alloc.hpp>`: Containts an utility function for allocating stacks
 
 - Changes:
-- Serialized some drivers that might be used by multiple LPs, such as the Memory Management drivers, handle manager, the LP event queue and the `printf` function
-- Made the BSP also enter the event handler loop, like the other LPs, to implement SMP correctly
-- Made all LPs fully initialize themselves to 64-bit long mode with the needed drivers set up(GDT, IDT, TSS, LPData, etc.)
-- Fixed a bug with the PE Loader in the boot loader where it was doing incorrect verifications on sections not meant to be loaded to memory
-- Made the `KRNL_STATUS` enum become the centralized error code list, instead of having separate ones, for example, `API_STATUS` or `MemoryAllocErrors`
+- - Serialized some drivers that might be used by multiple LPs, such as the Memory Management drivers, handle manager, the LP event queue and the `printf` function
+- - Made the BSP also enter the event handler loop, like the other LPs, to implement SMP correctly
+- - Made all LPs fully initialize themselves to 64-bit long mode with the needed drivers set up(GDT, IDT, TSS, LPData, etc.)
+- - Fixed a bug with the PE Loader in the boot loader where it was doing incorrect verifications on sections not meant to be loaded to memory
+- - Made the `KRNL_STATUS` enum become the centralized error code list, instead of having separate ones, for example, `API_STATUS` or `MemoryAllocErrors`
+
+## 2026-11-05 1.0.1.0016 Paging update, bugfixes and refractoring
+
+- Added Utilities:
+- - `<rebuild>`: A script that calls `make clean -s` and `make -j$(nproc) -s` to clean and rebuild a project.
+
+- Added standard libraries:
+- - `<memory>`: provides classes and functions for automatic memory lifetime management, specifically `unique_ptr`, `shared_ptr`, `make_unique`, `make_shared`
+- - `unique_lock` in `mutex`: a lock guard that allows setting the lock and releasing it anywhere in the current scope, unlike `lock_guard`, which only locks and unlocks at constructor / destructor.
+- - `std::swap` in `utility`: swaps elements left with right.
+- - `type_traits`: added extra type traits required by `std::addressof`, `std::is_object` and `std::swap`
+
+- Fixed bugs:
+- - Added a `align 4096` to `arch/x86_64/MP/lcpu.asm` in SysKrnl64 before `LPStartupFuncStart` to fix a bug where if the trampoline wasn't page aligned, the code would fail, for example the jump to 32-bit protected mode.
+- - In `entry.asm` fixed a bug where the stack address was passed to rsi instead of rdx to be passed as a second argument to `kernel_main`.
+- - In `phys.cpp` `FreeBlocks` function, fixed a bug where endBit was calculated not as an offset into a qword, but instead startBit(which is an offset into the start qword) + blockCount, causing incorrect amounts of bits/qwords to be cleared, and in particular cases an integer underflow.
+
+- Changes:
+- - Rewritten the **Paging** driver and the kernel page table structure. Instead of the fully preallocated design, now the page tables are stored in page table blocks, that store 255 page tables per block. The Boot Manager allocates a total of 2 tables: 1 for the kernel structures and 1 for extra memory to setup the memory allocators and other buffers to be able to expand the tables in the kernel.
+- - The page table blocks are connected using a double linked list, with ptrs in each block metadata pointing to the previous and the next block inside the list, and also an index of the block inside the list.
+- - Added physical address translation tables, that are indexed the same as page tables, just that instead of a virtual address, the physical one is used, and the entries now have bits 0-7 reserved for flags, 8-63 for the corresponding virtual address. This is needed to be able to traverse the page tables inside a non-identity paging setup, that also works with the page tables being scattered around the memory without any idea of the page table blocks' base physical addresses, and also to be able to decode physical to virtual for any mapped physical address. However this does mean that if the same physical address is mapped twice, the entries will point to the last mapping, discarding the info to the previous mapping.
+- - Added support for large pages to be mapped in the paging driver, allowing to map physical to virtual in 4KiB, 2MiB or 1GiB pages, reducing the tables needed and also the translation speed can be incereased.
+- - Updated the physical and virtual allocators to support allocations in 2 MiB and 1 GiB pages

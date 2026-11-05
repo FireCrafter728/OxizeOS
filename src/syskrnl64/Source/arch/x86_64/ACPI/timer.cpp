@@ -196,7 +196,6 @@ void Timer::SleepNS(uint64_t nanoseconds)
 	if(nanoseconds < TIMER_SLEEP_BUSYWAIT_TRESHOLD)
 	{
 		// Sleep time is below the treshold, use a busy wait loop with the CPU `pause` instruction and check if the elapsed
-
 		if(primaryTimer == Timer_PrimaryTimer::iTSC)
 		{
 			// Using the iTSC for the busy wait loop

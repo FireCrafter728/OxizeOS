@@ -84,7 +84,7 @@ ExecuteKernel:
 
 	; Reload CR3
 	mov cr3, r8
-	
+
 	; Reload stack
 	mov rsp, r9
 
@@ -95,3 +95,18 @@ ExecuteKernel:
 global ExecuteKernelEnd
 ExecuteKernelEnd:
 
+; outb
+;
+; Input:
+; RCX: Port number
+; RDX: Output value
+;
+; Output: None
+;
+; Outputs a value to a port
+global outb
+outb:
+	mov rax, rdx
+	mov rdx, rcx
+	out dx, al
+	ret

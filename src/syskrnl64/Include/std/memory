@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <type_traits>
+#include <utility>
+#include <atomic>
+
+#include <stdlib.hpp>
+
+namespace std
+{
+	// ---------- //
+	// UNIQUE_PTR //
+	// ---------- //
+
+	template<typename T>
+	class unique_ptr
+	{
+	public:
+		constexpr unique_ptr() noexcept : _Ptr(nullptr) {}
+		explicit unique_ptr(T* ptr) noexcept : _Ptr(ptr) {}
+
+		~unique_ptr()
+		{
+			reset();
+		}
+
+		unique_ptr(const unique_ptr&) = delete;
+		unique_ptr& operator=(const unique_ptr&) = delete;
+
+		unique_ptr(unique_ptr&& other) noexcept : _Ptr(other.release()) {}
+		unique_ptr& operator=(unique_ptr&& other) noexcept
+		{
+			if(this != &other) reset(other.release());
+			return *this;
+		}
+
+		T* get() const noexcept
+		{
+			return _Ptr;
+		}
+
+		T* release() noexcept
+		{
+			T* ptr = _Ptr;
+			_Ptr = nullptr;
+			return ptr;
+		}
+
+		void reset(T* ptr = nullptr) noexcept
+		{
+			if(_Ptr)
+			{
+				_Ptr->~T();
+				kfree(_Ptr);
+			}
+
+			_Ptr = ptr;
+		}
+
+		T& operator*() const noexcept
+		{
+			return *_Ptr;
+		}
+
+		T* operator->() const noexcept
+		{
+			return _Ptr;
+		}
+
+		explicit operator bool() const noexcept
+		{
+			return _Ptr != nullptr;
+		}
+	private:
+	T* _Ptr;
+	};
+
+	template<typename T, typename... _Args>
+	unique_ptr<T> make_unique(_Args&&... Args)
+	{
+		void* memory = kmalloc(sizeof(T));
+		if(!memory) return unique_ptr<T>();
+
+		T* ptr = new(memory) T(std::forward<_Args>(Args)...);
+
+		return unique_ptr<T>(ptr);
+	}
+
+	// ---------- //
+	// SHARED_PTR //
+	// ---------- //
+
+	template<typename T>
+	class shared_ptr
+	{
+	private:
+		struct DataBlock
+		{
+			T* ptr;
+			std::atomic<size_t> refCount;
+		};
+
+		DataBlock* _Data;
+	public:
+		constexpr shared_ptr() : _Data(nullptr) {}
+		explicit shared_ptr(T* ptr) noexcept
+		{
+			_Data = reinterpret_cast<DataBlock*>(kmalloc(sizeof(DataBlock)));
+			if(!_Data) return;
+			
+			_Data->refCount.store(1, std::memory_order_relaxed);
+			_Data->ptr = ptr;
+		}
+
+		shared_ptr(const shared_ptr& other) noexcept : _Data(other._Data)
+		{
+			if(_Data) _Data->refCount.fetch_add(1, std::memory_order_relaxed);
+		}
+
+		shared_ptr& operator=(const shared_ptr& other) noexcept
+		{
+			if(this != &other)
+			{
+				if(other._Data) other._Data->refCount.fetch_add(1, std::memory_order_relaxed);
+
+				reset();
+				_Data = other._Data;
+			}
+
+			return *this;
+		}
+
+		shared_ptr(shared_ptr&& other) noexcept : _Data(other._Data)
+		{
+			other._Data = nullptr;
+		}
+
+		shared_ptr& operator=(shared_ptr&& other) noexcept
+		{
+			if(this != &other)
+			{
+				reset();
+
+				_Data = other._Data;
+				other._Data = nullptr;
+			}
+
+			return *this;
+		}
+
+		~shared_ptr()
+		{
+			reset();
+		}
+
+		T* get() const noexcept
+		{
+			if(_Data) return _Data->ptr;
+			return nullptr;
+		}
+
+		void reset() noexcept
+		{
+			if(!_Data) return;
+
+			if(_Data->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1)
+			{
+				_Data->ptr->~T();
+				kfree(_Data->ptr);
+				kfree(_Data);
+			}
+			
+			_Data = nullptr;
+		}
+
+		void reset(T* other) noexcept
+		{
+			shared_ptr(other).swap(*this);
+		}
+
+		void swap(shared_ptr& other) noexcept
+		{
+			DataBlock* temp = _Data;
+			_Data = other._Data;
+			other._Data = temp;
+		}
+
+		T& operator*() const noexcept
+		{
+			return *_Data->ptr;
+		}
+
+		T* operator->() const noexcept
+		{
+			if(!_Data) return nullptr;
+			return _Data->ptr;
+		}
+
+		explicit operator bool() const noexcept
+		{
+			return get() != nullptr;
+		}
+	};
+
+	template<typename T, typename... _Args>
+	shared_ptr<T> make_shared(_Args&&... Args)
+	{
+		void* memory = kmalloc(sizeof(T));
+		if(!memory) return shared_ptr<T>();
+		
+		T* ptr = new(memory) T(std::forward<_Args>(Args)...);
+		return shared_ptr<T>(ptr);
+	}
+
+	// --------- //
+	// ADDRESSOF //
+	// --------- //
+
+	template <typename T>
+	typename std::enable_if<std::is_object<T>::value, T*>::type addressof(T& arg) noexcept
+	{
+		return reinterpret_cast<T*>(&const_cast<char&>(reinterpret_cast<const volatile char&>(arg)));
+	}
+}
