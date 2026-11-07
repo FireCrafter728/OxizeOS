@@ -192,3 +192,10 @@ updated it to use the new **GPT** formatting tool instead of gdisk
 - - Added physical address translation tables, that are indexed the same as page tables, just that instead of a virtual address, the physical one is used, and the entries now have bits 0-7 reserved for flags, 8-63 for the corresponding virtual address. This is needed to be able to traverse the page tables inside a non-identity paging setup, that also works with the page tables being scattered around the memory without any idea of the page table blocks' base physical addresses, and also to be able to decode physical to virtual for any mapped physical address. However this does mean that if the same physical address is mapped twice, the entries will point to the last mapping, discarding the info to the previous mapping.
 - - Added support for large pages to be mapped in the paging driver, allowing to map physical to virtual in 4KiB, 2MiB or 1GiB pages, reducing the tables needed and also the translation speed can be incereased.
 - - Updated the physical and virtual allocators to support allocations in 2 MiB and 1 GiB pages
+
+## 2026-11-07 1.0.1.0017 Boot Manager refractor and replacing EDK II Libraries
+
+- Changes:
+- - Replaced the EDK II MdePkg UEFI Include folder with our own, C++ implementation to avoid tons of unnecesarry stuff and code
+- - Refractored the Boot Manager, added a nicer folder structure, replaced our own integer typedefs and other typedefs with the ones used by EFI and some structural changes
+- - Changed the format of the System Table and some namings

@@ -70,7 +70,7 @@ elif [[ "$OPERATION" == "qemu" ]]; then
 		qemu-system-x86_64 -drive if=none,format=raw,file=$DISK_PATH,id=disk0 \
 						   -device ahci,id=ahci \
 						   -device ide-hd,bus=ahci.0,drive=disk0 \
-						   -bios lib/EDK2/OVMF/OVMF.fd \
+						   -bios lib/EFI/OVMF/OVMF.fd \
 						   -smp 4 -cpu max,x2apic=on \
 						   -net none -machine q35,hpet=on -m 1024M -vga std -display sdl \
 						   -debugcon file:logfile.log -monitor stdio \
@@ -79,7 +79,7 @@ elif [[ "$OPERATION" == "qemu" ]]; then
 		qemu-system-x86_64 -drive if=none,format=raw,file=$DISK_PATH,id=disk0 \
 						   -device ahci,id=ahci \
 						   -device ide-hd,bus=ahci.0,drive=disk0 \
-						   -bios lib/EDK2/OVMF/OVMF.fd \
+						   -bios lib/EFI/OVMF/OVMF.fd \
 						   -smp 4 -cpu host,x2apic=on,invtsc=on \
 						   -enable-kvm \
 						   -net none -machine q35,hpet=on -m 1024M -vga std -display sdl \

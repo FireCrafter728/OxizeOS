@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #pragma once
+
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <stdarg.hpp>
 
@@ -14,6 +14,6 @@ void clrscr();
 void putc(char c);
 void wputc(wchar_t c);
 void puts(const char* str);
-void wputs(const wchar_t* wstr);
+void wputs(const char16_t* wstr);
 void PRINTF_ATTR(1, 2) printf(const char* fmt, ...);
 void vprintf(const char* fmt, va_list args);

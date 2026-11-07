@@ -178,10 +178,10 @@ SystemTime Timer::GetSystemTime()
 		nanosecondsPassed = desc->hpet->GetNSSinceStartup(desc->hpetDevice);
 	}
 
-	nanosecondsPassed += copy.Nanoseconds;
+	nanosecondsPassed += copy.nanoseconds;
 
-	copy.SecondsSinceEpoch += nanosecondsPassed / NS_PER_SECOND;
-	copy.Nanoseconds = nanosecondsPassed % NS_PER_SECOND;
+	copy.secondsSinceEpoch += nanosecondsPassed / NS_PER_SECOND;
+	copy.nanoseconds = nanosecondsPassed % NS_PER_SECOND;
 
 	return copy;
 }

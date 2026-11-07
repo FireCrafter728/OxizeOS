@@ -52,19 +52,6 @@ struct GOPFramebuffer
 	VideoResolution currentResolution;
 };
 
-struct KernelMemoryLayout
-{
-	uintptr_t StackAddr;
-	size_t StackPageCount;
-	uintptr_t SysKrnl64PhysAddr;
-	uintptr_t SysKrnl64LoadSize;
-	size_t KrnlMemRegionSize;
-	uintptr_t regionStartPhys;
-	uintptr_t PhysAllocBitmapAddr;
-	size_t PhysAllocBitmapPages;
-	uintptr_t SMPThreadBringupPageAddr;
-};
-
 struct KernelStructureRegion
 {
 	uintptr_t phys, virt;
@@ -76,8 +63,8 @@ struct KernelStructureRegion
 // Uses a custom epoch, which is January 1st, 2000th year, UTC 00:00:00
 struct SystemTime
 {
-	uint64_t SecondsSinceEpoch;
-	uint32_t Nanoseconds;
+	uint64_t secondsSinceEpoch;
+	uint32_t nanoseconds;
 };
 
 struct BootTimestamp
@@ -86,19 +73,51 @@ struct BootTimestamp
 	uint64_t tscCounter;
 };
 
+struct SMBiosDesc
+{
+	uintptr_t SMBiosPtr;
+	uint8_t SMBiosMajorVersion;
+	uint8_t SMBiosMinorVersion;
+};
+
+struct RSRCSectionDesc
+{
+	uintptr_t resourceSectionVirtAddr;
+ 	uintptr_t resourceSectionRootDirectoryAddress;
+};
+
+struct KrnlStructures
+{
+	uintptr_t stackAddr;
+	size_t stackPageCount;
+
+	uintptr_t SysKrnl64PhysAddr;
+	uintptr_t SysKrnl64LoadSize;
+
+	uintptr_t krnlStructRegionStartPhys;
+	size_t krnlStructRegionSize;
+
+	uintptr_t physAllocBitmapAddr;
+	size_t physAllocBitmapPages;
+	uint64_t usableRAMPages;
+
+	uintptr_t SMPThreadBringupPageAddr;
+};
+
 struct SystemTable
 {
-	MemoryTable memTable;
 	uintptr_t ACPI_RSDP;
-	uintptr_t SMBIOS_PTR;
-	uint8_t SMBIOS_VersionMajor;
-	uint8_t SMBIOS_VersionMinor;
-	PageTableBlock* rootPTBlock;
+	SMBiosDesc smbiosDesc;
+	RSRCSectionDesc rsrcSectionDesc;
+
+	MemoryTable memTable;
 	GOPFramebuffer fb;
-	KernelMemoryLayout memLayout;
-	uint64_t usableRAMPages;
-	KernelStructureRegion kernelStructureRegions[10];
+	PageTableBlock* rootPTBlock;
+
+	KrnlStructures krnlStructures;
+
 	BootTimestamp bootTime;
-	uintptr_t ResourceSectionVirtAddr;
-	uintptr_t ResourceSectionRootDirectoryAddress;
+
+	size_t krnlStructureRegionDescCount;
+	KernelStructureRegion krnlStructureRegionDescs[];
 };

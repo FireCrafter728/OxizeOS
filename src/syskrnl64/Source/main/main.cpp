@@ -316,7 +316,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 
 	// Log kernel load addresses and load size
 
-	printf("[SYSKRNL64] [INFO]: SysKrnl64 Physical load address: 0x%llX, SysKrnl64 Virtual load address: 0x%llX, SysKrnl64 load size: 0x%llX\r\n", System->memLayout.SysKrnl64PhysAddr, s_paging.GetVirtAddr(System->memLayout.SysKrnl64PhysAddr), System->memLayout.SysKrnl64LoadSize);
+	printf("[SYSKRNL64] [INFO]: SysKrnl64 Physical load address: 0x%llX, SysKrnl64 Virtual load address: 0x%llX, SysKrnl64 load size: 0x%llX\r\n", System->krnlStructures.SysKrnl64PhysAddr, s_paging.GetVirtAddr(System->krnlStructures.SysKrnl64PhysAddr), System->krnlStructures.SysKrnl64LoadSize);
 
 	// Log GOP Framebuffer info
 

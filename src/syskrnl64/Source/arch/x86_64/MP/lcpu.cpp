@@ -80,9 +80,9 @@ KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 
 	// Copy the trampoline code to the SMP Bringup page
 
-	memcpy(reinterpret_cast<void*>(initDesc->System->memLayout.SMPThreadBringupPageAddr), LPStartupFuncStart, reinterpret_cast<uintptr_t>(LPStartupFuncEnd) - reinterpret_cast<uintptr_t>(LPStartupFuncStart));
+	memcpy(reinterpret_cast<void*>(initDesc->System->krnlStructures.SMPThreadBringupPageAddr), LPStartupFuncStart, reinterpret_cast<uintptr_t>(LPStartupFuncEnd) - reinterpret_cast<uintptr_t>(LPStartupFuncStart));
 
-	printf("[SYSKRNL64] [LCPU] [INFO]: Successfully copied the LP Bringup trampoline to address 0x%llX\r\n", initDesc->System->memLayout.SMPThreadBringupPageAddr);
+	printf("[SYSKRNL64] [LCPU] [INFO]: Successfully copied the LP Bringup trampoline to address 0x%llX\r\n", initDesc->System->krnlStructures.SMPThreadBringupPageAddr);
 
 	// Allocate an event type page
 	this->eventTypePage = API::HandleMgr::RegisterTypeRange();
@@ -102,7 +102,7 @@ KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 		status = SetupLPInitContext(desc, &initComponents);
 		if(KRNL_ERROR(status)) return status;
 
-		LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc->System->memLayout.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
+		LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc->System->krnlStructures.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
 
 		// Setup LP idle event
 
@@ -160,11 +160,11 @@ KRNL_STATUS LCPU::SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initCompo
 {
 	// Fill in the LP Startup header
 
-	LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc->System->memLayout.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
+	LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc->System->krnlStructures.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
 
 	// Set the stack segment to be the same as the LPStartup page, and the offset to 0x1000 to point to the top of the stack
 	// This allows the bringup page to be a single page before a segment split, because in real mode if sp / ip changes, ss / cs doesn't get updated
-	lpStartupHeader->startupStackSegment = initDesc->System->memLayout.SMPThreadBringupPageAddr >> 4;
+	lpStartupHeader->startupStackSegment = initDesc->System->krnlStructures.SMPThreadBringupPageAddr >> 4;
 	lpStartupHeader->startupStackOffset = 0x1000;
 
 	lpStartupHeader->lpId = lpDesc->identity.lpid;
@@ -286,7 +286,7 @@ KRNL_STATUS LCPU::SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initCompo
 	// LPStartupHeadersInstance + sizeof(LPStartupHeaders) + 1: set to LPStartupHeaders & 0xF
 	// LPStartupHeadersInstance + sizeof(LPStartupHeaders) + 4: set to LPStartupHeaders >> 4
 
-	uintptr_t AfterHeadersAddr = (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)) + sizeof(LPStartupHeader) + initDesc->System->memLayout.SMPThreadBringupPageAddr;
+	uintptr_t AfterHeadersAddr = (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)) + sizeof(LPStartupHeader) + initDesc->System->krnlStructures.SMPThreadBringupPageAddr;
 
 	uint16_t* relocValue = reinterpret_cast<uint16_t*>(AfterHeadersAddr + 1);
 	*relocValue = reinterpret_cast<uintptr_t>(lpStartupHeader) & 0x0F;
@@ -349,7 +349,7 @@ void LCPU::SendStartupIPI(LPDesc* lpDesc)
 {
 	// Calculate the Startup trampoline vector from the address by shifting it right by 12 bits
 
-	uint8_t startupVector = initDesc->System->memLayout.SMPThreadBringupPageAddr >> 12;
+	uint8_t startupVector = initDesc->System->krnlStructures.SMPThreadBringupPageAddr >> 12;
 
 	// Send the first SIPI
 

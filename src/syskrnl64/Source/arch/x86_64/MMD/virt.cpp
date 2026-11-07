@@ -21,7 +21,7 @@ KRNL_STATUS VirtAlloc::Initialize(VA_VirtAllocDesc* desc)
 	// Allocate the table descriptor array with physical allocator
 
 	size_t tableArrayBlocks = BLOCK_COUNT(VA_TOTAL_TABLES * sizeof(VA_TableEntry));
-	uintptr_t tableArrayVirt = MapAddr + desc->System->memLayout.KrnlMemRegionSize;
+	uintptr_t tableArrayVirt = MapAddr + desc->System->krnlStructures.krnlStructRegionSize;
 
 	KRNL_STATUS arrAllocRes = desc->physAlloc->AllocSparseBlocksToContiguousVirtualRange(tableArrayBlocks, tableArrayVirt, PAGE_SIZE_4K, PTE_PRESENT | PTE_RW | PTE_NX);
 	if(arrAllocRes != KRNL_SUCCESS)
@@ -59,11 +59,9 @@ KRNL_STATUS VirtAlloc::Initialize(VA_VirtAllocDesc* desc)
 
 	// Mark the kernel structures as used
 
-	for(size_t i = 0; i < sizeof(desc->System->kernelStructureRegions) / sizeof(desc->System->kernelStructureRegions[0]); i++)
+	for(size_t i = 0; i < desc->System->krnlStructureRegionDescCount; i++)
 	{
-		KernelStructureRegion* region = &desc->System->kernelStructureRegions[i];
-
-		if(!region->phys) break; // End of kernel structure region descriptors
+		KernelStructureRegion* region = &desc->System->krnlStructureRegionDescs[i];
 
 		uint64_t flags = VA_NODE_FLAG_USED;
 		if(region->writeProtected) flags |= VA_NODE_FLAG_NO_WRITE_ACCESS;

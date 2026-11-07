@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #pragma once
+
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 typedef __builtin_va_list va_list;
 

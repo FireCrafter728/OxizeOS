@@ -25,7 +25,7 @@ FormattedTime Time::GetTimeFormatted()
 
 	FormattedTime result = {};
 
-	uint64_t secondsToday = sysTime.SecondsSinceEpoch % 86400;
+	uint64_t secondsToday = sysTime.secondsSinceEpoch % 86400;
 
 	result.hour = secondsToday / 3600;
 	secondsToday %= 3600;
@@ -33,8 +33,8 @@ FormattedTime Time::GetTimeFormatted()
 	result.minute = secondsToday / 60;
 	result.second = secondsToday % 60;
 
-	result.millisecond = sysTime.Nanoseconds / 1000000;
-	result.nanosecond = sysTime.Nanoseconds;
+	result.millisecond = sysTime.nanoseconds / 1000000;
+	result.nanosecond = sysTime.nanoseconds;
 
 	return result;
 }
@@ -45,7 +45,7 @@ FormattedDate Time::GetDateFormatted()
 
 	FormattedDate result = {};
 
-	uint64_t days = sysTime.SecondsSinceEpoch / 86400;
+	uint64_t days = sysTime.secondsSinceEpoch / 86400;
 	
 	result.year = 2000;
 	
@@ -98,11 +98,11 @@ TimeDate Time::GetTimeDate()
 uint64_t Time::GetMillisSinceEpoch()
 {
 	SystemTime sysTime = timer->GetSystemTime();
-	return sysTime.SecondsSinceEpoch * 1000 + sysTime.Nanoseconds / 1000000;
+	return sysTime.secondsSinceEpoch * 1000 + sysTime.nanoseconds / 1000000;
 }
 
 uint64_t Time::GetNanoSinceEpoch()
 {
 	SystemTime sysTime = timer->GetSystemTime();
-	return sysTime.SecondsSinceEpoch * 1000000000 + sysTime.Nanoseconds;
+	return sysTime.secondsSinceEpoch * 1000000000 + sysTime.nanoseconds;
 }

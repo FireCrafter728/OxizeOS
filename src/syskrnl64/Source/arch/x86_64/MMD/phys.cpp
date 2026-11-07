@@ -19,13 +19,13 @@ KRNL_STATUS PhysAlloc::Initialize(SystemTable* System)
 		return KRNL_INVALID_PARAMETER;
 	}
 
-	this->bitmap = reinterpret_cast<uint8_t*>(System->memLayout.PhysAllocBitmapAddr);
-	this->bitmapPageCount = System->memLayout.PhysAllocBitmapPages;
+	this->bitmap = reinterpret_cast<uint8_t*>(System->krnlStructures.physAllocBitmapAddr);
+	this->bitmapPageCount = System->krnlStructures.physAllocBitmapPages;
 	this->lastFreeBlockOffset = 0;
 	
 	if(!this->bitmap || this->bitmapPageCount == 0)
 	{
-		printf("[SYSKRNL64] [PHYS ALLOC] [ERROR]: Invalid System table data for physical allocator\r\n");
+		printf("[SYSKRNL64] [PHYS ALLOC] [ERROR]: Invalid System table data for physical allocator, bitmap: %p, bitmap page count: 0x%llX\r\n", this->bitmap, this->bitmapPageCount);
 		return KRNL_INVALID_PARAMETER;
 	}
 

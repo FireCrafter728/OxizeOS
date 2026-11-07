@@ -50,7 +50,7 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 
 	// Parse the .rsrc section and collect all of the resource descriptors
 
-	ImageResourceDirectory* root = reinterpret_cast<ImageResourceDirectory*>(System->ResourceSectionRootDirectoryAddress);
+	ImageResourceDirectory* root = reinterpret_cast<ImageResourceDirectory*>(System->rsrcSectionDesc.resourceSectionRootDirectoryAddress);
 
 	// the resource section is structured into a directory tree
 	// expect the structure to be:
@@ -71,7 +71,7 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 		// If the last bit is set, the rest of the bits specify the offset in the .rsrc section to the string entry
 		if(entryInRoot->name & (1 << 31UL))
 		{
-			ImageResourceDirStringU* strEntry = reinterpret_cast<ImageResourceDirStringU*>(System->ResourceSectionVirtAddr + (entryInRoot->name & 0x7FFFFFFFUL));
+			ImageResourceDirStringU* strEntry = reinterpret_cast<ImageResourceDirStringU*>(System->rsrcSectionDesc.resourceSectionVirtAddr + (entryInRoot->name & 0x7FFFFFFFUL));
 
 			wchar_t* nameBuffer = reinterpret_cast<wchar_t*>(kmalloc((strEntry->length + 1) * sizeof(wchar_t)));
 			if(!nameBuffer)
@@ -93,7 +93,7 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 			return KRNL_API_RMGR_INVALID_TREE_STRUCTURE;
 		}
 
-		ImageResourceDirectory* firstLevelHdr = reinterpret_cast<ImageResourceDirectory*>((entryInRoot->offsetToData & 0x7FFFFFFFUL) + System->ResourceSectionVirtAddr);
+		ImageResourceDirectory* firstLevelHdr = reinterpret_cast<ImageResourceDirectory*>((entryInRoot->offsetToData & 0x7FFFFFFFUL) + System->rsrcSectionDesc.resourceSectionVirtAddr);
 
 		uintptr_t lvl1EntryOffset = reinterpret_cast<uintptr_t>(firstLevelHdr + 1);
 
@@ -110,7 +110,7 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 			// If the last bit is set, the rest of the bits specify the offset in the .rsrc section to the string entry
 			if(entryInLvl1->name & (1 << 31UL))
 			{
-				ImageResourceDirStringU* strEntry = reinterpret_cast<ImageResourceDirStringU*>(System->ResourceSectionVirtAddr + (entryInLvl1->name & 0x7FFFFFFFUL));
+				ImageResourceDirStringU* strEntry = reinterpret_cast<ImageResourceDirStringU*>(System->rsrcSectionDesc.resourceSectionVirtAddr + (entryInLvl1->name & 0x7FFFFFFFUL));
 			
 				wchar_t* nameBuffer = reinterpret_cast<wchar_t*>(kmalloc((strEntry->length + 1) * sizeof(wchar_t)));
 				if(!nameBuffer)
@@ -132,7 +132,7 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 				return KRNL_API_RMGR_INVALID_TREE_STRUCTURE;
 			}
 		
-			ImageResourceDirectory* secondLevelHdr = reinterpret_cast<ImageResourceDirectory*>((entryInLvl1->offsetToData & 0x7FFFFFFFUL) + System->ResourceSectionVirtAddr);
+			ImageResourceDirectory* secondLevelHdr = reinterpret_cast<ImageResourceDirectory*>((entryInLvl1->offsetToData & 0x7FFFFFFFUL) + System->rsrcSectionDesc.resourceSectionVirtAddr);
 
 			uintptr_t lvl2EntryOffset = reinterpret_cast<uintptr_t>(secondLevelHdr + 1);
 
@@ -150,13 +150,13 @@ KRNL_STATUS ResourceMgr::Initialize(SystemTable* System)
 	
 				// Parse the resource data
 
-				ImageResourceDataEntry* dataEntry = reinterpret_cast<ImageResourceDataEntry*>((entryInLvl2->offsetToData & 0x7FFFFFFFUL) + System->ResourceSectionVirtAddr);
+				ImageResourceDataEntry* dataEntry = reinterpret_cast<ImageResourceDataEntry*>((entryInLvl2->offsetToData & 0x7FFFFFFFUL) + System->rsrcSectionDesc.resourceSectionVirtAddr);
 
 				RMgr_ResourceDesc desc = {};
 				desc.type = currentType;
 				desc.resourceID = currentID;
 				desc.resourceName = currentName;
-				desc.dataPtr = reinterpret_cast<void*>(dataEntry->offsetToData + krnl::paging->GetVirtAddr(System->memLayout.SysKrnl64PhysAddr));
+				desc.dataPtr = reinterpret_cast<void*>(dataEntry->offsetToData + krnl::paging->GetVirtAddr(System->krnlStructures.SysKrnl64PhysAddr));
 				desc.dataSize = dataEntry->size;
 				resources.push_back(desc);
 
