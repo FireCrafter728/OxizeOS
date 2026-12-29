@@ -8,19 +8,17 @@ namespace krnl
 {
 	struct PACK ISR_InterruptStackFrame
 	{
-		uint64_t handlerFlags;
+		uint8_t x87FPUContext[520];
+		
+		uint64_t _Reserved;
 		uint64_t ds, es;
+
 		uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
 		uint64_t rdi, rsi, kernelRsp;
 		uint64_t rbp, rdx, rcx, rbx, rax;
+
 		uint64_t interrupt, errcode;
 		uint64_t rip, cs, rflags, userRsp, ss;
-	};
-
-	enum ISR_InterruptHandlerFlags : uint64_t
-	{
-		// Bit 0: Extra alignment needed? 0: no, 1: yes. Note that this value is only set for the copy of the flags, for the actual flags this bit is reserved
-		ISR_HANDLER_FLAG_EXTRA_ALIGNMENT = (1ULL << 0),
 	};
 
 	typedef void (*ISRHandler)(ISR_InterruptStackFrame* regs);

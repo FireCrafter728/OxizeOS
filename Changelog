@@ -199,3 +199,15 @@ updated it to use the new **GPT** formatting tool instead of gdisk
 - - Replaced the EDK II MdePkg UEFI Include folder with our own, C++ implementation to avoid tons of unnecesarry stuff and code
 - - Refractored the Boot Manager, added a nicer folder structure, replaced our own integer typedefs and other typedefs with the ones used by EFI and some structural changes
 - - Changed the format of the System Table and some namings
+
+## 2026-12-29 1.0.1.0018 ISR Common redesign and implementation of the priority based LP event queue
+
+- Changes:
+- - Updated `isr.hpp` and `isr.asm` to now additionally store the x87 FPU state(XMM registers, SSE, MMX and MXCSR states) and changed some of the code regarding the buffer/stack alignment.
+- - Updated the `lcpu.cpp` interrupt handler to be extensible to handle other commands rather than just waking the LP up.
+- - Added priority levels to the LP events so the higher priority event would be chosen over a lower priority one.
+- - Added event preemption mechanics to LCPU where during an event execution if a higher priority event arrives, the current one is suspended and the higher priority event is executed.
+- - Renamed `arch/x86_64/Utility/alloc.hpp(.cpp)` to `arch/x86_64/Utility/stack.hpp(.cpp)`.
+- - Added **SwitchStackExecute** that switches the stack to a specified one, executes a function with 4 specified arguments and then switches back to the original stack.
+- - Added execution stacks to LP Events, used by the EXECUTE event type to ensure it doesn't use the LP/ISR stack which is fixed and limited in size.
+- - Did some refractoring on `arch/x86_64/MP/lcpu.cpp` and `arch/x86_64/MP/smp_defs.hpp`

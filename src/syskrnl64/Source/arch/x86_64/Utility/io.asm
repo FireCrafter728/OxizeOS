@@ -111,6 +111,43 @@ EnableInterrupts:
 	sti
 	ret
 
+; SaveAndDisableInterrupts
+;
+; Input: None
+;
+; Output:
+; RAX: RFLAGS before disabling interrupts
+;
+; Saves the RFLAGS to RAX and disables interrupts
+global SaveAndDisableInterrupts
+SaveAndDisableInterrupts:
+	; Save RFLAGS to RAX
+	pushfq
+	pop rax
+
+	cli
+	ret
+
+; RestoreInterrupts
+;
+; Input:
+; RCX: Saved RFLAGS
+;
+; Output: None
+;
+; Enables or disables interrupts based off the interrupt flag in RCX
+global RestoreInterrupts
+RestoreInterrupts:
+	test rcx, 0x200
+	jz .disable
+	
+	sti
+	jmp .done
+.disable:
+	cli
+.done:
+	ret
+
 ; GetCPUID
 ;
 ; Input:

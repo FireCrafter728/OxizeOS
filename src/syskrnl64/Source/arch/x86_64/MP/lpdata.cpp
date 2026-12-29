@@ -3,7 +3,7 @@
 #include <arch/x86_64/MP/lpdata.hpp>
 
 #include <arch/x86_64/Utility/io.hpp>
-#include <arch/x86_64/Utility/alloc.hpp>
+#include <arch/x86_64/Utility/stack.hpp>
 
 #include <stdio.hpp>
 #include <main/utils.hpp>

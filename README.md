@@ -30,7 +30,8 @@ the kernel
 
 - Working `GCC` & `Binutils` with **C++23** support (I recommend at least `GCC 1.14.0`, preferrably the latest version)
 - Working installation of mingw-w64 with **C++23** support (I recommend at least version `1.14.0`, preferrably the latest version)
-- tools `dosfstools` and `nasm`
+- tools `dosfstools`, `nasm`, `make`
+- `qemu-img` for image management. Note that for some distributions like debian `qemu-img` might be preincluded with the `qemu-system-x86` package, where some distributions like arch do not.
 - `python3` for scripts
 
 ## Running the OS

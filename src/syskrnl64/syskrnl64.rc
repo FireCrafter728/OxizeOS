@@ -2,11 +2,11 @@
 
 // Definitions
 
-#define FULL_VERSION_DESC 1,0,0,16
-#define FULL_VERSION_STRING "1.0.0.0016"
+#define FULL_VERSION_DESC 1,0,0,18
+#define FULL_VERSION_STRING "1.0.0.0018"
 
 #define VERSION_STRING "1.0.0"
-#define BUILD_STRING "0016"
+#define BUILD_STRING "0018"
 
 #define LICENSE_STRING "GNU General Public License v3.0 or later"
 

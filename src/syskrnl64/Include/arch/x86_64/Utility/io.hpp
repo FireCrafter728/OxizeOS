@@ -21,6 +21,9 @@ ASMCALL void TestInt();
 ASMCALL void DisableInterrupts();
 ASMCALL void EnableInterrupts();
 
+ASMCALL uint64_t SaveAndDisableInterrupts();
+ASMCALL void RestoreInterrupts(uint64_t rflags);
+
 ASMCALL void GetCPUID(uint32_t leaf, uint32_t subLeaf, void* bufferOut);
 
 ASMCALL uint64_t RDMSR(uint32_t msr);

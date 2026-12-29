@@ -7,7 +7,7 @@
 #include <arch/x86_64/Utility/itsc.hpp>
 #include <arch/x86_64/Utility/cpuid.hpp>
 #include <arch/x86_64/Utility/msr.hpp>
-#include <arch/x86_64/Utility/alloc.hpp>
+#include <arch/x86_64/Utility/stack.hpp>
 
 #include <arch/x86_64/MP/lpdata.hpp>
 #include <arch/x86_64/MP/lcpu.hpp>
@@ -72,6 +72,13 @@ static krnl::GDT s_gdt;
 static krnl::IDT s_idt;
 static krnl::ISR s_isr;
 static krnl::TSS s_tss;
+
+static krnl::ACPI s_acpi;
+static krnl::APIC s_apic;
+static krnl::IRQ s_irq;
+static krnl::IntHandlers s_ih;
+static krnl::PCIe s_pcie;
+static krnl::Timer s_timer;
 
 // ptrs
 
@@ -227,9 +234,9 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 {
 	KRNL_STATUS status;
 
-	// --------------------- //
-	// Initialize Handle Mgr //
-	// --------------------- //
+	// ------------------------- //
+	// Initialize Handle Manager //
+	// ------------------------- //
 
 	API::HandleMgr::Initialize();
 
@@ -359,13 +366,12 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup ACPI //
 	// ---------- //
 
-	krnl::ACPI acpi;
-	if(!acpi.Initialize(System)) {
+	if(!s_acpi.Initialize(System)) {
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize ACPI\r\n");
 		HaltSystem();
 	}
 
-	krnl::ACPI_MCFG* mcfg = acpi.GetMCFG();
+	krnl::ACPI_MCFG* mcfg = s_acpi.GetMCFG();
 	if(!mcfg) {
 		printf("[SYSKRNL64] [ERROR]: Failed to get MCFG\r\n");
 		HaltSystem();
@@ -373,7 +379,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 
 	printf("[SYSKRNL64] [INFO]: Located MCFG and mapped at address 0x%llX\r\n", reinterpret_cast<uintptr_t>(mcfg));
 
-	krnl::ACPI_MADT* madt = acpi.GetMADT();
+	krnl::ACPI_MADT* madt = s_acpi.GetMADT();
 	if(!madt) {
 		printf("[SYSKRNL64] [ERROR]: Failed to get MADT\r\n");
 		HaltSystem();
@@ -385,21 +391,20 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup APIC //
 	// ---------- //
 
-	krnl::APIC apic;
-	status = apic.Initialize(madt);
+	
+	status = s_apic.Initialize(madt);
 	if(KRNL_ERROR(status)) {
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize APIC\r\n");
 		HaltSystem();
 	}
 
-	krnl::IRQ irq;
-	if(!irq.Initialize(&apic, &s_isr)) {
+	
+	if(!s_irq.Initialize(&s_apic, &s_isr)) {
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize IRQ\r\n");
 		HaltSystem();
 	}
 
-	krnl::IntHandlers ih;
-	if(!ih.Initialize(&s_isr, &irq)) {
+	if(!s_ih.Initialize(&s_isr, &s_irq)) {
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize Interrupt Handlers\r\n");
 		HaltSystem();
 	}
@@ -408,7 +413,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Finish setting up LP Specific data //
 	// ---------------------------------- //
 	
-	if(!s_lpData.Initialize(&apic, &s_bspData))
+	if(!s_lpData.Initialize(&s_apic, &s_bspData))
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize LP Specific data\r\n");
 		HaltSystem();
@@ -418,8 +423,8 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup PCIe //
 	// ---------- //
 
-	krnl::PCIe pcie;
-	if(!pcie.Initialize(mcfg)) {
+	
+	if(!s_pcie.Initialize(mcfg)) {
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize PCIe\r\n");
 		HaltSystem();
 	}
@@ -428,7 +433,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup HPET //
 	// ---------- //
 
-	krnl::ACPI_HPET* acpiHpet = acpi.GetHPET();
+	krnl::ACPI_HPET* acpiHpet = s_acpi.GetHPET();
 	if(!acpiHpet)
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to get ACPI HPET\r\n");
@@ -440,7 +445,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	krnl::HPET_Timer hpet;
 	krnl::HPET_Device hpetDevice = {};	
 	hpetDevice = {};
-	hpetDevice.apic = &apic;
+	hpetDevice.apic = &s_apic;
 	hpetDevice.hpet = acpiHpet;
 	if(!hpet.Initialize(&hpetDevice))
 	{
@@ -461,13 +466,13 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup Timer //
 	// ----------- //
 
-	krnl::Timer timer;
+	
 	krnl::TimerDesc timerDesc = {};
 	timerDesc.hpet = &hpet;
 	timerDesc.hpetDevice = &hpetDevice;
-	timerDesc.irq = &irq;
+	timerDesc.irq = &s_irq;
 	timerDesc.System = System;
-	if(!timer.Initialize(&timerDesc))
+	if(!s_timer.Initialize(&timerDesc))
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize Timer\r\n");
 		HaltSystem();
@@ -478,7 +483,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// ---------- //
 
 	time = std::make_shared<API::Time>();
-	status = time->Initialize(&timer);
+	status = time->Initialize(&s_timer);
 	if(KRNL_ERROR(status))
 	{
 		printf("[SYSKRNL64] [ERROR]: Failed to initialize time formatter, status: 0x%lX\r\n", status);
@@ -496,8 +501,8 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// ---------- //
 
 	krnl::LCPU_InitDesc lcpuInitDesc = {};
-	lcpuInitDesc.apic = &apic;
-	lcpuInitDesc.timer = &timer;
+	lcpuInitDesc.apic = &s_apic;
+	lcpuInitDesc.timer = &s_timer;
 	lcpuInitDesc.lpData = &s_lpData;
 	lcpuInitDesc.System = System;
 	lcpuInitDesc.idt = &s_idt;
@@ -525,7 +530,7 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	// Setup the BSP Initial event //
 	// --------------------------- //
 
-	uint64_t initialEventData[] = {
+	static uint64_t initialEventData[] = {
 		reinterpret_cast<uint64_t>(InitializeTaskScheduler),
 		0xAAAAAAAA55555555,
 		0x123456789ABCDEF0,
@@ -536,6 +541,8 @@ extern "C" void kernel_main(SystemTable* System, uintptr_t StackAddr)
 	initialEventInfo.targetLPId = 0x00; // Doesn't matter
 	initialEventInfo.eventData = initialEventData;
 	initialEventInfo.eventDataLength = sizeof(initialEventData);
+	initialEventInfo.eventFlags = static_cast<krnl::LPEventFlags>(krnl::LP_EVENT_PRIORITY_LVL1 << krnl::LP_EVENT_PRIORITY_SHIFT);
+	initialEventInfo.executionStackTop = StackAddr; // Will override the current stack, however it shouldn't return to this function, so it should be fine
 	
 	auto ieCreateRes = s_lcpu.CreateEvent(&initialEventInfo);
 	if(!ieCreateRes)
@@ -613,5 +620,6 @@ KRNL_STATUS InitializeTaskScheduler(krnl::LPID lpId, SystemTable* System, void* 
 	LogMemoryUsageStats();
 
 	HaltSystem();
+
 	return KRNL_SUCCESS;
 }

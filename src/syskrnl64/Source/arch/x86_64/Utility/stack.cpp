@@ -2,7 +2,7 @@
 
 #include <main/utils.hpp>
 
-#include <arch/x86_64/Utility/alloc.hpp>
+#include <arch/x86_64/Utility/stack.hpp>
 
 #include <stdio.hpp>
 

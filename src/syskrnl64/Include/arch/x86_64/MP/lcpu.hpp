@@ -39,7 +39,7 @@ namespace krnl
 		KRNL_STATUS ExecuteEvent(LPEvent event, bool waitUntilFinish);
 		KRNL_STATUS DestroyEvent(LPEvent event);
 	private:
-		LCPU_InitDesc* initDesc;
+		LCPU_InitDesc initDesc;
 		stdEx::const_array<LPDesc> lpDescs;
 		uint64_t eventTypePage;
 		LPID bspId;
@@ -47,6 +47,6 @@ namespace krnl
 		KRNL_STATUS SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initComponents);
 		void SendINIT_IPI(LPDesc* lpDesc);
 		void SendStartupIPI(LPDesc* lpDesc);
-		void SendWakeupIPI(LPDesc* lpDesc);
+		void SendLPCommand(LPDesc* lpDesc, uint8_t priority);
 	};
 }

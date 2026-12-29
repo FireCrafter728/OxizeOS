@@ -5,7 +5,7 @@
 #include <arch/x86_64/MP/lcpu.hpp>
 
 #include <arch/x86_64/Utility/io.hpp>
-#include <arch/x86_64/Utility/alloc.hpp>
+#include <arch/x86_64/Utility/stack.hpp>
 
 #include <stdio.hpp>
 #include <string.hpp>
@@ -16,24 +16,33 @@
 
 using namespace krnl;
 
+// --------------------------------- //
+// Global variables and declarations //
+// --------------------------------- //
+
+// LP Startup Trampoline implementation descriptors
 ASMCALL uint8_t LPStartupFuncStart[];
 ASMCALL uint8_t LPStartupFuncEnd[];
 ASMCALL uint8_t LPStartupHeadersInstance[];
 
+// LP Function declarations
 ASMCALL void LPCXXHandler(SystemTable* System, LPID lpId, LPInitComponents* initComponents, uint16_t* statusCode);
-void LPWakeupInterruptHandler(ISR_InterruptStackFrame*);
+void LPCommandInterruptHandler(uint8_t priority);
 void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System);
 void LP_InvalidatePage(LPEventData* eventData, LPID lpId);
 void LPEventHandler(SystemTable* System, LPID lpId);
 static APIC* wakeupHandlerAPIC;
 
-struct LPEventQueue
-{
-	std::mutex queueMutex;
-	std::queue<LPEvent> queue;
-};
+// Global pointers to objects required by the interrupt handler and others
+SystemTable* gSystemTable = nullptr; 		// Used inside interrupt handlers for calling event handlers
+APIC* gApic = nullptr; 						// Used inside interrupt handlers to send lapic EOIs, as they're not sent by ISRs, only IRQ handlers, however a LAPIC ICR isn't an IRQ, but still needs an EOI
+stdEx::const_array<LPExecData> lpExecData; 	// Execution data
 
-stdEx::const_array<LPEventQueue> lpEvents;
+// ---------------------------- //
+// Initialization and BSP Setup //
+// ---------------------------- //
+
+#pragma region Initialization and BSP Setup
 
 KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 {
@@ -43,8 +52,11 @@ KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 		return KRNL_INVALID_PARAMETER;
 	}
 
-	this->initDesc = initDesc;
+	this->initDesc = *initDesc;
 	wakeupHandlerAPIC = initDesc->apic;
+
+	gSystemTable = initDesc->System;
+	gApic = initDesc->apic;
 
 	// Initialize the LP Descriptors by using the LPSpecificData const array and the APIC CPUThreadDescs array
 
@@ -75,8 +87,8 @@ KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 		else desc->lpState = LP_STATE_UNINITIALIZED;
 	}
 
-	// Initialize lpEvents vector
-	lpEvents.init(lpDescs.size());
+	// Initialize lpExecData array
+	lpExecData.init(lpDescs.size());
 
 	// Copy the trampoline code to the SMP Bringup page
 
@@ -103,19 +115,6 @@ KRNL_STATUS LCPU::Initialize(LCPU_InitDesc* initDesc)
 		if(KRNL_ERROR(status)) return status;
 
 		LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc->System->krnlStructures.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
-
-		// Setup LP idle event
-
-		LPEventData idleEventData = {};
-		idleEventData.eventType = LP_EVENT_TYPE_IDLE;
-		idleEventData.targetLPId = desc->identity.lpid;
-		auto idleEventRes = CreateEvent(&idleEventData);
-		if(!idleEventRes)
-		{
-			printf("[SYSKRNL64] [LCPU] [ERROR]: Failed to create an idle event for LP %lu, status: 0x%lX\r\n", desc->identity.lpid, idleEventRes.error());
-			HaltSystem();
-		}
-		lpEvents[desc->identity.lpid].queue.push(idleEventRes.value());
 
 		desc->lpState = LP_STATE_INITIALIZING;
 
@@ -160,22 +159,22 @@ KRNL_STATUS LCPU::SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initCompo
 {
 	// Fill in the LP Startup header
 
-	LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc->System->krnlStructures.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
+	LPStartupHeader* lpStartupHeader = reinterpret_cast<LPStartupHeader*>(initDesc.System->krnlStructures.SMPThreadBringupPageAddr + (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)));
 
 	// Set the stack segment to be the same as the LPStartup page, and the offset to 0x1000 to point to the top of the stack
 	// This allows the bringup page to be a single page before a segment split, because in real mode if sp / ip changes, ss / cs doesn't get updated
-	lpStartupHeader->startupStackSegment = initDesc->System->krnlStructures.SMPThreadBringupPageAddr >> 4;
+	lpStartupHeader->startupStackSegment = initDesc.System->krnlStructures.SMPThreadBringupPageAddr >> 4;
 	lpStartupHeader->startupStackOffset = 0x1000;
 
 	lpStartupHeader->lpId = lpDesc->identity.lpid;
 	lpStartupHeader->CR3Value = GetCR3();
-	lpStartupHeader->systemTablePtr = reinterpret_cast<uintptr_t>(initDesc->System);
+	lpStartupHeader->systemTablePtr = reinterpret_cast<uintptr_t>(initDesc.System);
 	lpStartupHeader->cxxHandlerPtr = reinterpret_cast<uintptr_t>(LPCXXHandler);
 	lpStartupHeader->statusCode = LP_STARTUP_STATUS_INITIALIZING;
 
 	// Setup the initialization components struct needed to initialize the LP in C++
 
-	initComponents->lpData = initDesc->lpData;
+	initComponents->lpData = initDesc.lpData;
 
 	// Allocate the GDT and GDT Entries in the heap to ensure their lifetime
 	initComponents->gdt = reinterpret_cast<GDT*>(kmalloc(sizeof(GDT)));
@@ -217,8 +216,8 @@ KRNL_STATUS LCPU::SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initCompo
 
 	// Store the IDT ptr
 
-	initComponents->idt = initDesc->idt;
-	initComponents->isr = initDesc->isr;
+	initComponents->idt = initDesc.idt;
+	initComponents->isr = initDesc.isr;
 
 	// Setup the TSS
 
@@ -268,7 +267,7 @@ KRNL_STATUS LCPU::SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initCompo
 
 	// Store the APIC driver ptr
 
-	initComponents->apic = initDesc->apic;
+	initComponents->apic = initDesc.apic;
 
 	// Store the init components
 
@@ -286,7 +285,7 @@ KRNL_STATUS LCPU::SetupLPInitContext(LPDesc* lpDesc, LPInitComponents* initCompo
 	// LPStartupHeadersInstance + sizeof(LPStartupHeaders) + 1: set to LPStartupHeaders & 0xF
 	// LPStartupHeadersInstance + sizeof(LPStartupHeaders) + 4: set to LPStartupHeaders >> 4
 
-	uintptr_t AfterHeadersAddr = (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)) + sizeof(LPStartupHeader) + initDesc->System->krnlStructures.SMPThreadBringupPageAddr;
+	uintptr_t AfterHeadersAddr = (reinterpret_cast<uintptr_t>(LPStartupHeadersInstance) & (PAGE_SIZE - 1)) + sizeof(LPStartupHeader) + initDesc.System->krnlStructures.SMPThreadBringupPageAddr;
 
 	uint16_t* relocValue = reinterpret_cast<uint16_t*>(AfterHeadersAddr + 1);
 	*relocValue = reinterpret_cast<uintptr_t>(lpStartupHeader) & 0x0F;
@@ -310,22 +309,37 @@ KRNL_STATUS LCPU::EnterEventHandler(LPEvent initialEvent, SystemTable* System)
 	if(eventData == nullptr)
 	{
 		printf("[SYSKRNL64] [LCPU] [ERROR]: Invalid initial event data ptr for the BSP\r\n");
-		return KRNL_LCPU_INVALID_LP_EVENT_DATA;
+		return KRNL_LCPU_INVALID_LP_EVENT;
 	}
 
 	if(eventData->eventType != LP_EVENT_TYPE_EXECUTE)
 	{
 		printf("[SYSKRNL64] [LCPU] [ERROR]: BSP Initial event type isn't executable\r\n");
-		return KRNL_LCPU_INVALID_LP_EVENT_DATA;
+		return KRNL_LCPU_INVALID_LP_EVENT;
 	}
 
-	if(eventData->eventFlags != 0)
+	if(!eventData->executionStackTop)
 	{
-		printf("[SYSKRNL64] [LCPU] [ERROR]: Invalid BSP initial event flags\r\n");
-		return KRNL_LCPU_INVALID_LP_EVENT_DATA;
+		printf("[SYSKRNL64] [LCPU] [ERROR]: BSP Initial event must contain an execution stack\r\n");
+		return KRNL_LCPU_INVALID_LP_EVENT;
 	}
 
-	lpEvents[bspId].queue.push(initialEvent);
+	if(eventData->targetLPId != bspId)
+	{
+		printf("[SYSKRNL64] [LCPU] [ERROR]: BSP Initial event Target LPID must be the BSPs LPID\r\n");
+		return KRNL_LCPU_INVALID_LP_EVENT;
+	}
+
+	uint64_t priorityValue = LP_EVENT_GET_PRIORITY_LEVEL(eventData->eventFlags);
+	if(priorityValue >= LP_EVENT_PRIORITY_LEVELS) return KRNL_LCPU_INVALID_LP_EVENT;
+
+	LPEventState expectedState = LP_EVENT_STATE_INACTIVE;
+	if(!eventData->state.compare_exchange_strong(expectedState, LP_EVENT_STATE_QUEUED, std::memory_order_acq_rel, std::memory_order_acquire)) return KRNL_LCPU_INVALID_LP_EVENT;
+
+	{
+		LPEventQueueGuard guard(lpExecData[bspId].lpLock);
+		lpExecData[bspId].queues[priorityValue].queue.push(initialEvent);
+	}
 
 	LPEventHandler(System, bspId);
 
@@ -336,48 +350,154 @@ void LCPU::SendINIT_IPI(LPDesc* lpDesc)
 {
 	// Write the INIT IPI command to the LAPIC ICR register, with low value having delivery mode = INIT, level = assert and trigger mode = level
 
-	initDesc->apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_INIT | LAPIC_ICR_LEVEL_ASSERT | LAPIC_ICR_TRIGGER_LEVEL);
+	initDesc.apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_INIT | LAPIC_ICR_LEVEL_ASSERT | LAPIC_ICR_TRIGGER_LEVEL);
 
 	// Wait until the LAPIC ICR Delivery status is cleared
-	while(initDesc->apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
+	while(initDesc.apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
 
 	// Sleep 10ms before sending the first SIPI
-	initDesc->timer->SleepMS(10);
+	initDesc.timer->SleepMS(10);
 }
 
 void LCPU::SendStartupIPI(LPDesc* lpDesc)
 {
 	// Calculate the Startup trampoline vector from the address by shifting it right by 12 bits
 
-	uint8_t startupVector = initDesc->System->krnlStructures.SMPThreadBringupPageAddr >> 12;
+	uint8_t startupVector = initDesc.System->krnlStructures.SMPThreadBringupPageAddr >> 12;
 
 	// Send the first SIPI
 
-	initDesc->apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_SIPI | startupVector);
+	initDesc.apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_SIPI | startupVector);
 
 	// Wait until the delivery status is cleared
 
-	while(initDesc->apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
+	while(initDesc.apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
 
 	// Sleep 200 microseconds before sending the second SIPI(200000 nanoseconds)
 
-	initDesc->timer->SleepNS(200000);
+	initDesc.timer->SleepNS(200000);
 
 	// send a second SIPI in case the LP missed the first SIPI
 
-	initDesc->apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_SIPI | startupVector);
+	initDesc.apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_SIPI | startupVector);
 	
 	// Wait until the delivery status is cleared
 
-	while(initDesc->apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
+	while(initDesc.apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
 }
 
-void LCPU::SendWakeupIPI(LPDesc* lpDesc)
+#pragma endregion
+
+// ----------------- //
+// Utility functions //
+// ----------------- //
+
+#pragma region Utility functions
+
+static bool DequeueHighestEvent(LPID lpId, LPEvent* event, uint8_t* priority)
 {
-	initDesc->apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_FIXED | ISR_LP_WAKEUP);
+	if(!event || !priority) return false;
 
-	while(initDesc->apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
+	LPExecData& exec = lpExecData[lpId];
+	LPEventQueueGuard guard(exec.lpLock);
+
+	for(size_t i = LP_EVENT_PRIORITY_LEVELS; i > 0; i--)
+	{
+		if(exec.queues[i - 1].queue.empty()) continue;
+
+		*event = exec.queues[i - 1].queue.front();
+		exec.queues[i - 1].queue.pop();
+		*priority = static_cast<uint8_t>(i - 1);
+		return true;
+	}
+
+	return false;
 }
+
+static bool DequeueEventAtPriority(LPID lpId, uint8_t priority, LPEvent* event)
+{
+	if(!event || priority >= LP_EVENT_PRIORITY_LEVELS) return false;
+
+	LPExecData& exec = lpExecData[lpId];
+	LPEventQueueGuard guard(exec.lpLock);
+
+	if(exec.queues[priority].queue.empty()) return false;
+
+	*event = exec.queues[priority].queue.front();
+	exec.queues[priority].queue.pop();
+	return true;
+}
+
+static KRNL_STATUS ValidateLPEventForExecution(LPEventData* eventData)
+{
+	if(!eventData) return KRNL_LCPU_INVALID_LP_EVENT;
+
+	switch(eventData->eventType)
+	{
+	case LP_EVENT_TYPE_EXECUTE:
+	{
+		if(!eventData->executionStackTop) return KRNL_LCPU_INVALID_EXECUTION_STACK;
+		return KRNL_SUCCESS;
+	}
+	case LP_EVENT_TYPE_INVALIDATE_PAGE: return KRNL_SUCCESS;
+	default: break;
+	}
+
+	return KRNL_LCPU_INVALID_LP_EVENT;
+}
+
+static void DispatchLPEvent(LPEventExecutionContext* context, LPID lpId, SystemTable* System)
+{
+	context->eventData->handlerStatus = KRNL_SUCCESS;
+
+	switch(context->eventData->eventType)
+	{
+	case LP_EVENT_TYPE_INVALIDATE_PAGE: LP_InvalidatePage(context->eventData, lpId); break;
+	case LP_EVENT_TYPE_EXECUTE: SwitchStackExecute(context->eventData->executionStackTop, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&LP_ExecuteEvent)), reinterpret_cast<uint64_t>(context->eventData), lpId, reinterpret_cast<uint64_t>(System), 0); break;
+	default: context->eventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT; break;
+	}
+}
+
+void LCPU::SendLPCommand(LPDesc* lpDesc, uint8_t priority)
+{
+	uint8_t vector = 0;
+	switch(priority)
+	{
+	case LP_EVENT_PRIORITY_LVL1: vector = ISR_LP_COMMAND_P1; break;
+	case LP_EVENT_PRIORITY_LVL2: vector = ISR_LP_COMMAND_P2; break;
+	case LP_EVENT_PRIORITY_LVL3: vector = ISR_LP_COMMAND_P3; break;
+	default: return;
+	}
+	initDesc.apic->WriteLapicICR(lpDesc->identity.apicId, LAPIC_ICR_DELIVERY_FIXED | vector);
+
+	while(initDesc.apic->ReadLAPIC(LAPIC_ICR_LOW) & LAPIC_ICR_DELIVERY_STATUS) Pause();
+}
+
+void LPCommandInterrruptHandlerP1(ISR_InterruptStackFrame*)
+{
+	LPCommandInterruptHandler(LP_EVENT_PRIORITY_LVL1);
+	gApic->SendEOI();
+}
+
+void LPCommandInterrruptHandlerP2(ISR_InterruptStackFrame*)
+{
+	LPCommandInterruptHandler(LP_EVENT_PRIORITY_LVL2);
+	gApic->SendEOI();
+}
+
+void LPCommandInterrruptHandlerP3(ISR_InterruptStackFrame*)
+{
+	LPCommandInterruptHandler(LP_EVENT_PRIORITY_LVL3);
+	gApic->SendEOI();
+}
+
+#pragma endregion
+
+// ------------------------- //
+// LP Handlers and functions //
+// ------------------------- //
+
+#pragma region LP Handlers and functions
 
 ASMCALL void LPCXXHandler(SystemTable* System, LPID lpId, LPInitComponents* initComponents, uint16_t* returnStatus)
 {
@@ -398,9 +518,11 @@ ASMCALL void LPCXXHandler(SystemTable* System, LPID lpId, LPInitComponents* init
 
 	initComponents->idt->Initialize();
 
-	// Register the Wakeup handler
+	// Register the command handlers
 
-	initComponents->isr->RegisterHandler(ISR_LP_WAKEUP, LPWakeupInterruptHandler);
+	initComponents->isr->RegisterHandler(ISR_LP_COMMAND_P1, LPCommandInterrruptHandlerP1);
+	initComponents->isr->RegisterHandler(ISR_LP_COMMAND_P2, LPCommandInterrruptHandlerP2);
+	initComponents->isr->RegisterHandler(ISR_LP_COMMAND_P3, LPCommandInterrruptHandlerP3);
 
 	// Initialize TSS
 
@@ -424,54 +546,157 @@ ASMCALL void LPCXXHandler(SystemTable* System, LPID lpId, LPInitComponents* init
 
 void LPEventHandler(SystemTable* System, LPID lpId)
 {
+	LPExecData* exec = &lpExecData[lpId];
+
 	while(true)
 	{
 		DisableInterrupts(); // Disable interrupts while checking the queue to ensure that an event wouldn't arrive after the queue.empty check and before the SuspendCurrentCore()
-		while(true)
+
+		LPEvent event;
+		uint8_t priority = 0;
+
+		if(!DequeueHighestEvent(lpId, &event, &priority))
 		{
-			LPEvent event;
-
-			{
-				std::lock_guard<std::mutex> lock(lpEvents[lpId].queueMutex);
-
-				if(lpEvents[lpId].queue.empty()) break;
-
-				event = lpEvents[lpId].queue.front();
-				lpEvents[lpId].queue.pop();
-			} 
-
-			EnableInterrupts();
-
-			LPEventData* eventData = nullptr;
-
-			auto eventDataRes = API::HandleMgr::GetHandleData(event);
-			if(!eventDataRes)
-			{
-				printf("[SYSKRNL64] [LCPU] [ERROR]: Failed to get LP %lu event data, error: 0x%lX\r\n", lpId, eventDataRes.error());
-				continue;
-			}
-
-			eventData = reinterpret_cast<LPEventData*>(eventDataRes.value());
-			if(eventData == nullptr)
-			{
-				printf("[SYSKRNL64] [LCPU] [ERROR]: Invalid Event data ptr for the LP %lu\r\n", lpId);
-				continue;
-			}
-
-			if(eventData->eventType == LP_EVENT_TYPE_UNKNOWN) printf("[SYSKRNL64] [LCPU] [WARN]: Received event with event type UNKNOWN on LP %lu\r\n", lpId);
-			else if(eventData->eventType == LP_EVENT_TYPE_IDLE);
-			else if(eventData->eventType == LP_EVENT_TYPE_EXECUTE) LP_ExecuteEvent(eventData, lpId, System);
-			else if(eventData->eventType == LP_EVENT_TYPE_INVALIDATE_PAGE) LP_InvalidatePage(eventData, lpId);
-			eventData->completed.store(true, std::memory_order_release);
+			SuspendCurrentCore();
+			continue;
 		}
-		SuspendCurrentCore();
+
+		auto eventDataRes = API::HandleMgr::GetHandleData(event);
+		if(!eventDataRes)
+		{
+			printf("[SYSKRNL64] [LCPU] [ERROR]: Failed to get LP %lu event data, error: 0x%lX\r\n", lpId, eventDataRes.error());
+			continue;
+		}
+
+		LPEventData* eventData = reinterpret_cast<LPEventData*>(eventDataRes.value());
+		if(eventData == nullptr)
+		{
+			printf("[SYSKRNL64] [LCPU] [ERROR]: Invalid Event data ptr for the LP %lu\r\n", lpId);
+			continue;
+		}
+
+		if(eventData->state.load(std::memory_order_acquire) != LP_EVENT_STATE_QUEUED) continue;
+
+		KRNL_STATUS status = ValidateLPEventForExecution(eventData);
+		if(KRNL_ERROR(status))
+		{
+			eventData->handlerStatus = status;
+			eventData->state.store(LP_EVENT_STATE_COMPLETED, std::memory_order_release);
+			continue;
+		}
+
+		if(exec->eventStackSize != 0)
+		{
+			printf("[SYSKRNL64] [LCPU] [ERROR]: LPEventHandler called whilst an event is already executing. LPID: %lu\r\n", lpId);
+			HaltSystem();
+		}
+
+		// Fill out the current context. This handler is only used without nestedness, meaning the first event on the queue. For nestedness, the handler inside the interrupt handler is used.
+		LPEventExecutionContext* currentContext = &exec->executingEventStack[0];
+
+		currentContext->event = event;
+		currentContext->eventData = eventData;
+		currentContext->priority = priority;
+
+		exec->eventStackSize = 1;
+		eventData->state.store(LP_EVENT_STATE_EXECUTING, std::memory_order_release);
+
+		EnableInterrupts();
+
+		DispatchLPEvent(currentContext, lpId, System);
+
+		DisableInterrupts();
+
+		if(exec->eventStackSize != 1)
+		{
+			printf("[SYSKRNL64] [LCPU] [ERROR]: Primary event finished whilst there were unfinished higher priority events\r\n");
+			HaltSystem();
+		}
+
+		eventData->state.store(LP_EVENT_STATE_COMPLETED, std::memory_order_release);
+
+		exec->eventStackSize = 0;
+		*currentContext = {};
 	}
 }
 
-void LPWakeupInterruptHandler(ISR_InterruptStackFrame*)
+void LPCommandInterruptHandler(uint8_t priority)
 {
-	// Send LAPIC EOI since this is supposed to be called by an IPI, not a regular INT instruction
-	wakeupHandlerAPIC->SendEOI();
+	// Get the current LPID
+	LPID lpId = LPData::GetLPDataForCurrentLP()->identity.lpid;
+	LPExecData* exec = &lpExecData[lpId];
+
+	DisableInterrupts();
+
+	if(exec->eventStackSize == 0) return; // The LP was already woken up, no need to do anything here
+
+	if(exec->eventStackSize > LP_MAX_NESTED_EVENTS) return;
+
+	while(exec->eventStackSize != 0)
+	{
+		LPEventExecutionContext* currentContext = &exec->executingEventStack[exec->eventStackSize - 1];
+		if(priority <= currentContext->priority) return;
+
+		if(exec->eventStackSize >= LP_MAX_NESTED_EVENTS) return;
+
+		LPEvent nextEvent;
+		if(!DequeueEventAtPriority(lpId, priority, &nextEvent)) return;
+
+		auto dataRes = API::HandleMgr::GetHandleData(static_cast<Handle>(nextEvent));
+		if(!dataRes) continue;
+
+		LPEventData* nextEventData = reinterpret_cast<LPEventData*>(dataRes.value());
+
+		if(!nextEventData) continue;
+
+		if(nextEventData->state.load(std::memory_order_acquire) != LP_EVENT_STATE_QUEUED) continue;
+
+		if(LP_EVENT_GET_PRIORITY_LEVEL(nextEventData->eventFlags) != priority)
+		{
+			nextEventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT;
+			nextEventData->state.store(LP_EVENT_STATE_COMPLETED, std::memory_order_release);
+			continue;
+		}
+
+		KRNL_STATUS status = ValidateLPEventForExecution(nextEventData);
+		if(KRNL_ERROR(status))
+		{
+			nextEventData->handlerStatus = status;
+			nextEventData->state.store(LP_EVENT_STATE_COMPLETED, std::memory_order_release);
+			continue;
+		}
+
+		size_t previousDepth = exec->eventStackSize;
+
+		LPEventExecutionContext* nextContext = &exec->executingEventStack[previousDepth];
+
+		nextContext->event = nextEvent;
+		nextContext->eventData = nextEventData;
+		nextContext->priority = priority;
+
+		exec->eventStackSize = previousDepth + 1;
+
+		currentContext->eventData->state.store(LP_EVENT_STATE_SUSPENDED, std::memory_order_release);
+
+		EnableInterrupts();
+
+		DispatchLPEvent(nextContext, lpId, gSystemTable);
+
+		DisableInterrupts();
+
+		if(exec->eventStackSize != previousDepth + 1)
+		{
+			printf("LP Events cannot be queued but not completed after the current LP Event has finished. LPID: %lur\n", lpId);
+			HaltSystem();
+		}
+
+		nextEventData->state.store(LP_EVENT_STATE_COMPLETED, std::memory_order_release);
+
+		exec->eventStackSize = previousDepth;
+		*nextContext = {};
+
+		currentContext->eventData->state.store(LP_EVENT_STATE_EXECUTING, std::memory_order_release);
+	}
 }
 
 void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System)
@@ -489,6 +714,13 @@ void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System)
 	// Check whether to execute a single function or multiple
 	if(eventData->eventFlags & LP_EVENT_FLAG_MULTIENTRY)
 	{
+		if(eventData->eventDataLength < sizeof(uint64_t))
+		{
+			printf("[SYSKRNL64] [LCPU] [ERROR]: Event data length %llu for the event type EXECUTE with multifunction flag is below the needed length of %llu for the LP %lu\r\n", eventData->eventDataLength, sizeof(uint64_t), lpId);
+			eventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT_DATA;
+			return;
+		}
+
 		size_t functionCount = *data++;
 
 		if(functionCount == 0)
@@ -498,9 +730,11 @@ void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System)
 			return;
 		}
 
-		if(eventData->eventDataLength < sizeof(uint64_t) * functionCount * 3 + sizeof(uint64_t))
+		size_t availableEntries = (eventData->eventDataLength - sizeof(uint64_t)) / (sizeof(uint64_t) * 3);
+
+		if(functionCount > availableEntries)
 		{
-			printf("[SYSKRNL64] [LCPU] [ERROR]: Event data length %llu for the event type EXECUTE with multifunction flag is below the needed length of %llu for the LP %lu\r\n", eventData->eventDataLength, sizeof(uint64_t) * functionCount * 3 + sizeof(uint64_t), lpId);
+			printf("[SYSKRNL64] [LCPU] [ERROR]: Event with type EXECUTE data length contains invalid data for the LP %lu\r\n", lpId);
 			eventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT_DATA;
 			return;
 		}
@@ -512,7 +746,7 @@ void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System)
 			return;
 		}
 
-		if(eventData->returnBufferElementLength * functionCount > eventData->returnBufferLength)
+		if(eventData->returnBufferElementLength != 0 && functionCount > eventData->returnBufferLength / eventData->returnBufferElementLength)
 		{
 			printf("[SYSKRNL64] [LCPU] [ERROR]: Return buffer is too small to fit all of the function returns for the event type EXECUTE with multifunction flag for the LP %lu\r\n", lpId);
 			eventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT_DATA;
@@ -542,8 +776,8 @@ void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System)
 
 			LPEventFunction func = reinterpret_cast<LPEventFunction>(functionPtr);
 
-			KRNL_STATUS status = func(lpId, System, reinterpret_cast<void*>(returnBuffer), parameter1, parameter2);
-			returnBuffer += eventData->returnBufferElementLength;
+			KRNL_STATUS status = func(lpId, System, returnBuffer, parameter1, parameter2);
+			if(eventData->returnBufferElementLength != 0) returnBuffer += eventData->returnBufferElementLength;
 			if(KRNL_ERROR(status))
 			{
 				printf("[SYSKRNL64] [LCPU] [ERROR]: Function %llu returned an error code 0x%lX for the event type EXECUTE with multifunction flag for the LP %lu\r\n", i, status, lpId);
@@ -559,6 +793,13 @@ void LP_ExecuteEvent(LPEventData* eventData, LPID lpId, SystemTable* System)
 	if(eventData->eventDataLength < sizeof(uint64_t) * 3)
 	{
 		printf("[SYSKRNL64] [LCPU] [ERROR]: Event data length %llu for the event type EXECUTE is below the minimum of %llu for the LP %lu\r\n", eventData->eventDataLength, sizeof(uint64_t) * 3, lpId);
+		eventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT_DATA;
+		return;
+	}
+
+	if(eventData->returnBuffer == nullptr && eventData->returnBufferLength != 0)
+	{
+		printf("[SYSKRNL64] [LCPU] [ERROR]: Return buffer length is non-zero whilst the return buffer ptr is NULL for event type EXECUTE for the LP %lu\r\n", lpId);
 		eventData->handlerStatus = KRNL_LCPU_INVALID_LP_EVENT_DATA;
 		return;
 	}
@@ -624,12 +865,17 @@ void LP_InvalidatePage(LPEventData* eventData, LPID lpId)
 		}
 
 		for(size_t i = 0; i < pageCount; i++) InvalidatePage(*data++);
-
-		return;
 	}
-
-	InvalidatePage(*data);
+	else InvalidatePage(*data);
 }
+
+#pragma endregion
+
+// ---------------- //
+// Event management //
+// ---------------- //
+
+#pragma region Event management
 
 std::expected<LPEvent, KRNL_STATUS> LCPU::CreateEvent(LPEventData* eventData)
 {
@@ -639,7 +885,34 @@ std::expected<LPEvent, KRNL_STATUS> LCPU::CreateEvent(LPEventData* eventData)
 		return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
 	}
 
-	eventData->completed.store(false, std::memory_order_relaxed);
+	// Verify if the execution stack was specified if the event type is of a type that requires it
+	if(eventData->eventType == LP_EVENT_TYPE_EXECUTE && !eventData->executionStackTop) return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
+	if(eventData->targetLPId >= lpExecData.size()) return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
+
+	uint8_t priority = LP_EVENT_GET_PRIORITY_LEVEL(eventData->eventFlags);
+	if(priority >= LP_EVENT_PRIORITY_LEVELS) return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
+
+	switch(eventData->eventType)
+	{
+	case LP_EVENT_TYPE_EXECUTE:
+	{
+		if(!eventData->executionStackTop) return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
+		break;
+	}
+	case LP_EVENT_TYPE_INVALIDATE_PAGE:
+	{
+		if(eventData->executionStackTop)
+		{
+			printf("[SYSKRNL64] [LCPU] [WARNING]: Execution stack for event type INVALIDATE_PAGE isn't supported; ignoring it\r\n");
+			eventData->executionStackTop = 0;
+		}
+		break;
+	}
+	default: return std::unexpected<KRNL_STATUS>(KRNL_INVALID_PARAMETER);
+	}
+
+	eventData->handlerStatus = KRNL_SUCCESS;
+	eventData->state.store(LP_EVENT_STATE_INACTIVE, std::memory_order_relaxed);
 
 	return static_cast<LPEvent>(API::HandleMgr::CreateHandle(eventTypePage + LCPU_HANDLE_TYPE_EVENT, eventData, sizeof(LPEventData)));
 }
@@ -661,17 +934,46 @@ KRNL_STATUS LCPU::ExecuteEvent(LPEvent event, bool waitUntilFinish)
 		return KRNL_LCPU_INVALID_LP_EVENT_DATA;
 	}
 
-	{
-		std::lock_guard<std::mutex> lock(lpEvents[data->targetLPId].queueMutex);
-		lpEvents[data->targetLPId].queue.push(event);	
-	}
+	if(data->targetLPId >= lpExecData.size()) return KRNL_INVALID_PARAMETER;
 
-	SendWakeupIPI(&lpDescs[data->targetLPId]); // Signal the target LP that a new event has appeared
+	uint8_t eventPriority = LP_EVENT_GET_PRIORITY_LEVEL(data->eventFlags);
+	if(eventPriority >= LP_EVENT_PRIORITY_LEVELS) return KRNL_INVALID_PARAMETER;
 
 	if(waitUntilFinish)
 	{
-		while(!data->completed.load(std::memory_order_acquire)) Pause();
+		LPID currentLPId = LPData::GetLPDataForCurrentLP()->identity.lpid;
+
+		if(currentLPId == data->targetLPId)
+		{
+			LPExecData& exec = lpExecData[currentLPId];
+
+			if(exec.eventStackSize == 0 || eventPriority <= exec.executingEventStack[exec.eventStackSize - 1].priority) return KRNL_INVALID_PARAMETER;
+		}
 	}
+
+	LPEventState expectedState = data->state.load(std::memory_order_acquire);
+
+	while(true)
+	{
+		if(expectedState != LP_EVENT_STATE_INACTIVE && expectedState != LP_EVENT_STATE_COMPLETED) return KRNL_INVALID_PARAMETER;
+
+		if(data->state.compare_exchange_weak(expectedState, LP_EVENT_STATE_QUEUED, std::memory_order_acq_rel, std::memory_order_acquire)) break;
+	}
+
+	data->handlerStatus = KRNL_SUCCESS;
+
+	{
+
+		LPEventQueueGuard guard(lpExecData[data->targetLPId].lpLock);
+		lpExecData[data->targetLPId].queues[eventPriority].queue.push(event);
+	}
+
+	// Signal the target LP that a new event has appeared
+	SendLPCommand(&lpDescs[data->targetLPId], eventPriority);
+
+	if(!waitUntilFinish) return KRNL_SUCCESS;
+
+	while(data->state.load(std::memory_order_acquire) != LP_EVENT_STATE_COMPLETED) Pause();
 
 	return data->handlerStatus;
 }
@@ -680,3 +982,5 @@ KRNL_STATUS LCPU::DestroyEvent(LPEvent event)
 {
 	return API::HandleMgr::DestroyHandle(static_cast<Handle>(event));
 }
+
+#pragma endregion

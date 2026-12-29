@@ -77,6 +77,8 @@ isr_common:
 	; So instead of using gs: to access each field, we can use a register + offset which is faster
 	mov rbx, [gs:0]
 
+	xor rbp, rbp
+
 	; Check if the interrupt is nested, skip the stack switch if it is
 	mov rax, [rbx + LPSpecificData.intDepth]
 	test rax, rax
@@ -124,7 +126,7 @@ isr_common:
 	mov rax, [rbp + 32] ; RFLAGS
 	mov [rcx - 24], rax
 
-	; Check if a CPU privilige level change happened during the interrupt call, as if it did, the CPU pushed 2 extra registers on the stack
+	; Check if a CPU privilege level change happened during the interrupt call, as if it did, the CPU pushed 2 extra registers on the stack
 	; The 2 low bits in the pushed CS register indicate the previous privilege level
 
 	mov rdx, [rbp + 24]
@@ -151,7 +153,7 @@ isr_common:
 	; The stack frame start is moved over to the new stack
 	; Before switching, we also need to store the old RSP to be able to switch back
 	; Store the previous stack pointer in RBP
-	; The MS x64 ABI marks RBP as a callee-saved register, meaning it must be the same before and after a call to a C++ function
+
 	mov rbp, rsp
 	sub rcx, 96
 	mov rsp, rcx
@@ -164,7 +166,9 @@ isr_common:
 
 	; The CPU pushed stack frame + RAX, RBX, RCX, RDX and RBP are already pushed, push the rest
 
-	push rbp ; Push the kernel stack stored in RBP
+	; Push the kernel stack stored in RBP
+	; If the stack switch wasn't needed, then RBP should be NULL, meaning that switching back won't be needed for this interrupt
+	push rbp 
 
 	; Push the general purpose registers
 
@@ -187,47 +191,37 @@ isr_common:
 	mov rax, ds
 	push rax
 
-	push 0 ; Push the handler flags
-
-	; store the end of the stack frame in RBP
-
-	mov rbp, rsp
-
 	; change data and extra segments to 64-bit ring 0 data segment entries
 	mov rax, 0x10
 	mov ds, ax
 	mov es, ax
 
-	; Check if the current stack is 16-byte aligned
-	; If not, push a copy of the flags with bit 0 set
-	; For the actual flags, this bit should be reserved, but for the copy it's used to determine whether a copy of the flags exists to ensure that the original stack alignment is restored
+	; Save the x87 FPU state
+	push 0
+	sub rsp, 520
+	mov rbp, rsp
 
-	test rsp, 0xF
-	jz .after_alignment_check
+	lea rax, [rbp + 15]
+	and rax, -16
+	fxsave64 [rax]
 
-	; Stack is misaligned, push a copy of the flags with bit 0 set to realign the stack
-	push 1
+	mov rcx, rbp ; First argument is the pointer to the stack frame
+	and rsp, -16
+	sub rsp, 32 ; Shadow space
 
-.after_alignment_check:
-
-	; Call the C++ interrupt handler
-	mov rcx, rbp
-	sub rsp, 32 ; 32 bytes of shadow space required by the MS x64 ABI
+	cld
 	call ISR_Handler
 
-	add rsp, 32 ; remove the shadow space
+	mov rsp, rbp ; Restore shadow space + extra alignment
 
-	; Check if the stack after the stack frame was aligned, if it was, restore the previous alignment
+	; Restore the x87 FPU state
+	lea rax, [rbp + 15]
+	and rax, -16
+	fxrstor64 [rax]
 
-	pop rax
-	cmp rax, 1
-	jnz .after_restore
+	add rsp, 520
 
-	add rsp, 8 ; Remove the actual flags
-
-.after_restore:
-
-	; Restore the stack frame
+	add rsp, 8 ; Skip over the reserved field
 
 	; Restore data & extra segments
 	pop rax
@@ -249,11 +243,24 @@ isr_common:
 	pop rdi
 	pop rsi
 	
+	; Check if the RSP value is 0
+	; If it is, that means that we need to keep operating on the same stack
+	; Otherwise we need to switch back to the stack pointed to by the RSP in the stack frame
+
+	cmp qword [rsp], 0
+	je .no_stack_switch
+
 	pop rsp ; This is a special x86 case where the RSP is incremented before the value in the stack is written to the RSP register, which is useful in this case for restoring the old stack pointer from the stack frame
+	jmp .stack_restored
+
+.no_stack_switch:
+	add rsp, 8 ; Skip over the null rsp
+
+.stack_restored:
 
 	; Decrement the intCount value in the LPSpecificData
 	mov rbx, [gs:0]
-	dec [rbx + LPSpecificData.intDepth]
+	dec qword [rbx + LPSpecificData.intDepth]
 
 	; In the old stack restore the 5 registers saved, which are rax, rbx, rcx, rdx and rbp
 
@@ -307,26 +314,41 @@ ist_common:
 	mov rax, ds
 	push rax
 
-	push 0 ; Push the handler flags
+	push 0 ; Push the reserved value, although for ISTs its not needed at all
 
 	; Change the data segments to 64-bit ring 0 data segment
 	mov ax, 0x10
 	mov ds, ax
 	mov es, ax
 
-	; Store the stack frame in the first argument register
+	; The x87 FPU buffer is already aligned with the current layout of the stack frame.
 
-	mov rcx, rsp
+	sub rsp, 520
+	mov rbp, rsp
 
-	sub rsp, 40 ; 8 byte alignment and 32 byte shadow space required by the MS x64 abi
+	lea rax, [rbp + 15]
+	and rax, -16
 
+	fxsave64 [rax]
+
+	mov rcx, rbp ; Move the start of the stack frame buffer to the first argument
+	sub rsp, 32 ; Allocate a 32-byte shadow space on the stack required by the MS x64 ABI
+
+	cld
 	call ISR_Handler
 
-	add rsp, 40
+	mov rsp, rbp ; Restore the shadow space and the extra 8 bytes of alignment
 
 	; Restore the stack frame
 
-	add rsp, 8 ; Discard the handler flags
+	; Restore the x87 FPU context
+	lea rax, [rbp + 15]
+	and rax, -16
+	fxrstor64 [rax]
+
+	add rsp, 520
+
+	add rsp, 8 ; Skip over the reserved value
 
 	pop rax
 	mov ds, ax

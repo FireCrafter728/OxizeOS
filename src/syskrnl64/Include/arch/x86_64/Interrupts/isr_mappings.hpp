@@ -25,8 +25,14 @@ namespace krnl
 
 	// ISRs 176-239(0xB0-0xEF): Reserved for MSI/MSI-X interrupts
 
-	// ISR 240(0xF0): LP Wakeup interrupt handler
-	constexpr uint8_t ISR_LP_WAKEUP = 0xF0;
+	// ISR 208(0xD0): LP Command priority 1 handler
+	constexpr uint8_t ISR_LP_COMMAND_P1 = 0xD0;
+
+	// ISR 224(0xE0): LP Command priority 2 handler
+	constexpr uint8_t ISR_LP_COMMAND_P2 = 0xE0;
+
+	// ISR 240(0xF0): LP Command priority 3 handler
+	constexpr uint8_t ISR_LP_COMMAND_P3 = 0xF0;
 
 	// ISR 255(0xFF): Spurious interrupt handler
 	constexpr uint8_t ISR_SVR = 0xFF;
